@@ -400,7 +400,58 @@ A lighter option is to keep talking to the same agent session in the kagent UI, 
 - **Slack is the first chat client.** Each run gets a thread. The bridge posts stage changes. A reply in the thread goes to the run as the person who wrote it. A gate appears with Approve and Reject buttons, and the server checks a click the same way it checks an answer in the inbox.
 - **Who may steer a run** is set per Workflow by `conversation.allowedSenders`: the person who started it, a policy's approvers, or named users and groups.
 - **The inbox** stays the fallback for every gate. A terminal client is optional.
-- **Where messages land.** A message reaches the agent at the next stage that listens. Until kworkflow supports listening stages, `issue-to-merge` takes input only at its gates, and `ai-dlc`'s `elaborate` is a wait-and-reply loop.
+- **Where messages land.** See [Steering a run](#steering-a-run).
+
+### @factory, a teammate in Slack
+
+People should be able to work with the factory the way they work with a colleague: mention `@factory` in a channel, ask it for something, ask how it's going, and get a reply in the same thread. These are the behaviours that make it feel like a teammate:
+- **Takes requests.** "@factory can you fix the flaky budget test?" It asks what it needs to know, then opens an issue and starts `issue-to-merge`, or says why it won't.
+- **Knows where its work stands.** "@factory where's #86 at?" It answers from the run's real state, in a sentence, with a link.
+- **Speaks up in the run's thread.** It posts when a stage starts and ends, when CI fails, and when it needs a person. Each update says what happened and what comes next, not raw events.
+- **Asks, rather than guesses.** An agent's question arrives in the thread, addressed to the person who can answer it.
+- **Takes direction mid-run.** A reply in the thread reaches the agent working on the change (see [Steering a run](#steering-a-run)).
+- **Hands off cleanly.** When it's stuck, it says what it tried and offers the `handoff` workspace.
+- **Remembers the team.** It knows the repositories, who owns what, and earlier decisions, through kagent's memory and the trackers it can read.
+
+It never approves on anyone's behalf. Gates stay buttons a person clicks.
+
+### How @factory is built
+
+Two ways to build it, recommended first.
+
+**Option A: a thin bridge in front of a coordinator agent.**
+
+```
+Slack ──► bridge (no model: Socket Mode, identity mapping, buttons)
+            ├─ gate button or slash command ───► kworkflow API, as the person who clicked
+            ├─ message in a run's thread ──────► kworkflow run messages, attributed to the sender
+            ├─ @factory mention or DM ─────────► coordinator agent (kagent, A2A), with the sender's identity
+            └─ run status events ──────────────► coordinator, which writes the update in the thread
+coordinator ──MCP──► kworkflow: startRun, runStatus, listRuns, sendToRun (no answerTask)
+stages ──A2A──► coder, reviewer, adversary and the other subagents
+```
+
+- The **bridge** is a small deterministic service. It maps a Slack user to a person, and kworkflow checks that mapping through its impersonation rules. Anything that carries authority, such as a gate click, goes straight from the bridge to kworkflow, with no model in between.
+- The **coordinator** is a kagent agent named `factory`. It holds the conversation: it reads mentions, asks questions, starts runs and writes the status updates in each thread. It has no tool that answers a gate. Asked to approve something, it replies with the gate's own buttons.
+- **Stages** keep routing the work. The coordinator starts and reports on runs. It doesn't decide which subagent works next, because that would make an LLM route the SDLC.
+- The **run's state** lives in kworkflow, not in the coordinator's session. If the coordinator's session is reset, it reads the state back through `runStatus`.
+
+**Option B: the coordinator is the bridge.** A kagent agent receives Slack events directly, through a Slack MCP server or kagent's own Slack integration if it has one, and calls kworkflow for everything.
+- Fewer services to run, and every interaction is conversational.
+- An LLM sits in the path of every gate answer. A message such as "lgtm, ship it", or text quoted from an issue, could lead the model to answer a merge gate. Gates would lose their guarantee of a signed, attributable answer from a person.
+- Every Slack event costs a model call, including status updates that need none.
+
+Option A keeps the teammate experience, which comes from the coordinator, and keeps gates out of the model's reach. Option B is worth revisiting only if the bridge's cost of running turns out higher than expected.
+
+**Check first: what kagent already offers.** kagent may ship a Slack integration, or an A2A client that serves as the front door, that could stand in for some of the bridge. If it does, the quickest path is to use it for mentions, DMs and the coordinator's replies, and to keep a small bridge only for gate buttons and run threads.
+
+### Steering a run
+
+A message in a run's thread is steering: "use the existing helper in pkg/foo", "skip the docs change". Two ways to deliver it, simpler first:
+1. **Queued for the next agent visit.** kworkflow stores the message on the run, attributed to its sender. The next `implement` or `spec` visit receives the queued messages in its `data`. No interrupts are needed, because the agent reads them at the start of its next turn. A message waits until that stage runs again.
+2. **Listening stages.** A stage marked `listen: true` delivers each thread message to the agent as its next turn while the stage is running. This is closer to talking to the coder live. It needs queueing while a turn runs, which the busy-session handling built for `continueFrom` already covers.
+
+`issue-to-merge` starts with the first. `ai-dlc`'s `elaborate` stage needs the second.
 
 ## Integrations
 
@@ -456,7 +507,8 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | Fix stuck oversize runs | #77 | `issue-to-merge` |
 | Unknown fields on a step result | #78 | safe `visits` guards |
 | Run status, messages, and starting a run by API | #67: B1, B2, and `POST /v1/runs` | Slack, the coordinator, starting by hand |
-| Slack bridge and the coordinator's MCP run tools | #67 | Slack starts and steering |
+| Slack bridge and the coordinator's MCP run tools | #67 | @factory, Slack starts and steering |
+| Messages queued on a run for the next agent visit | #67 | steering `issue-to-merge` |
 | Jira webhook profile | to file | Jira starts |
 | Listening conversation stage | #67 | `ai-dlc` |
 | Workflow-call step, or a run that waits on runs it starts | roadmap | `ai-dlc` |
