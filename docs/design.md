@@ -78,8 +78,8 @@ The coordinator is one kagent agent with MCP tools from kworkflow: `startRun`, `
 | `spec` | agent | Writes `specs/<issue>/spec.md`, `plan.md` and `tasks.md` and opens a draft pull request that says "Fixes #N". Reads the plan gate's last reason on a rework. | none | `plan_approval` |
 | `plan_approval` | approval | Shows the spec and plan. | "Approve the plan for #N?" with a link. 48 h deadline. | Approved: `implement`. Rejected 3 times: `stuck`. Rejected: `spec`. |
 | `implement` | agent, `continueFrom: implement` | Writes code and tests, and pushes to the same branch and pull request on every visit. Reads the latest CI failure, review findings or merge-gate reason. Returns `{pr, headSha}`. | Tool approvals, per the tool policy | 5 visits used: `stuck`. Otherwise: `ci`. |
-| `ci` | waitEvent | Waits for `check_suite` completed on `headSha`. | none | Timed out: `stuck`. Failed: `implement`. Passed: `review`. |
-| `review` | agent, read-only, isolated | Reviews the diff with no access to the other agents' reasoning (see [Context](#what-each-agent-sees)). For a large issue, checks the diff against the spec and tasks. Posts findings as review comments. Returns `{verdict, findings, risk}`, and can raise the risk from what the diff touches. | none | Changes requested, and fewer than 3 visits: `implement`. Medium or high risk: `adversarial_review`. Otherwise: `approve`, with open findings shown. |
+| `ci` | waitEvent | Waits for the named CI workflow's run on `headSha` to complete. | none | Success, skipped or neutral: `review`. Failure or timed out: `implement`. Cancelled, needing approval, any other conclusion, or no run within 2 h: `stuck`. |
+| `review` | agent, read-only, isolated | Reviews the diff with no access to the other agents' reasoning (see [Context](#what-each-agent-sees)). For a large issue, checks the diff against the spec and tasks. Posts findings as review comments. Returns `{verdict, findings, risk}`, and can raise the risk from what the diff touches. | none | Changes requested, and fewer than 3 visits: `implement`. Medium or high risk: `adversarial_review`. A reply without a known verdict: `stuck`. Otherwise: `approve`, with open findings shown. |
 | `adversarial_review` | agent, read-only, isolated from `review` | Tries to break the change. Medium and high risk only. Returns `{verdict, findings}`. | none | Changes: `implement`. High risk: `independent_review`. Otherwise: `approve`. |
 | `independent_review` | approval, `reviewers` policy | SCOPE's independent review: a person other than the merge approver challenges the change. Runs on high risk, when a review agent returns `needs_human`, or when the issue has a `needs-human-review` label. | "Independent review of PR #M", with the reason it was asked for | Approved: `approve`. Rejected: `implement`. |
 | `approve` | approval | Shows CI, the review verdict, open findings and the diff link. | "Merge PR #M for #N?" 72 h deadline. A missed deadline counts as a rejection. | Approved: `merge`. Rejected: `implement`. |
@@ -95,7 +95,7 @@ The run's oversight level decides which optional stages run (see [Proportionate 
 
 ### Loops and caps
 
-Every loop passes through `implement`, so `implement` holds the cap. Its `next` checks its own visit count first. In a stage's own `next`, `visits` counts the current visit, so the fifth visit goes to `stuck`. `maxVisits` sits one above that and is a hard limit that only a mistake in the graph can reach.
+Every loop passes through `implement`, so `implement` holds the cap. In a stage's own expressions, `visits` counts the current visit. `implement` works on its first five visits. On the sixth, its `if` skips the work, so no unchecked commit is pushed, and its `next` sends the run to `stuck`. `maxVisits` is 6, a hard limit that only a mistake in the graph can reach. kworkflow's [review-loop example](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/review-loop) uses the same pattern, and its end-to-end test covers it.
 
 ### The Workflow
 
@@ -159,10 +159,13 @@ spec:
         agentRef:
           name: coder
         continueFrom: implement
-        message: Implement ${{ input.issue.url }}. Reply with JSON {pr, headSha}.
+        message: >-
+          Implement ${{ input.issue.url }}. Reply with JSON {pr, headSha}, where headSha is the
+          full 40-character SHA of the commit you pushed.
+      if: steps.implement.visits <= 5
       maxVisits: 6
       next:
-        - when: steps.implement.visits >= 5
+        - when: steps.implement.visits > 5
           to: stuck
         - to: ci
     ci:
@@ -171,16 +174,23 @@ spec:
         sourceRef:
           name: github
         correlation:
-          key: commit
+          key: workflowRun
           value: ${{ input.repo + '@' + steps.implement.output.data.headSha }}
-        filter: event.type == 'check_suite.completed'
+        # One named CI workflow, and only finished runs. GitHub also sends requested and
+        # in_progress events, and other workflows complete on the same commit.
+        filter: >-
+          event.type == 'workflow_run.completed' &&
+          event.data.workflow_run.name == input.ciWorkflow
         onTimeout: continue
       next:
         - when: steps.ci.status == 'timed_out'
           to: stuck
-        - when: steps.ci.output.event.data.check_suite.conclusion != 'success'
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+          to: review
+        # The coder can fix a failure or a timeout. A person looks at any other conclusion.
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
           to: implement
-        - to: review
+        - to: stuck
     review:
       agent:
         agentRef:
@@ -196,6 +206,9 @@ spec:
         # The reviewer, or a needs-human label, can ask for a person at any risk level.
         - when: steps.review.output.data.verdict == 'needs_human' || input.needsHuman
           to: independent_review
+        # A reply without a verdict the graph knows goes to a person, never on to approve.
+        - when: "!(has(steps.review.output.data.verdict) && steps.review.output.data.verdict in ['approve', 'changes'])"
+          to: stuck
         # Medium or high risk, from a risk/* label, or from intake or review if there is no label.
         - when: >-
             input.risk in ['medium', 'high'] ||
@@ -213,6 +226,10 @@ spec:
       next:
         - when: steps.adversarial_review.output.data.verdict == 'changes'
           to: implement
+        - when: >-
+            !(has(steps.adversarial_review.output.data.verdict) &&
+              steps.adversarial_review.output.data.verdict in ['approve', 'changes', 'needs_human'])
+          to: stuck
         - when: >-
             steps.adversarial_review.output.data.verdict == 'needs_human' ||
             input.risk == 'high' ||
@@ -475,7 +492,7 @@ A message in a run's thread is steering: "use the existing helper in pkg/foo", "
 
 | Integration | Agents use (MCP) | The workflow does without a model | Events in |
 |---|---|---|---|
-| GitHub | read issues, PRs, diffs and checks; comment; push; open a PR | merge, label, comment (tool step, later) | `github` webhook profile: issues, pull_request, check_suite, issue_comment |
+| GitHub | read issues, PRs, diffs and checks; comment; push; open a PR | merge, label, comment (tool step, later) | `github` webhook profile: issues, pull_request, workflow_run, issue_comment |
 | Slack | read a thread, reply, look up a user | post status and gate summaries | Socket Mode, through the kworkflow bridge |
 | Jira | read, comment, transition, attach | transition, comment | Jira webhooks |
 | Kubernetes, for dev and test | get, describe, logs and events; helm into a per-run namespace | create and delete the namespace; run a test Job and wait for it | Job completion |
@@ -512,7 +529,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 
 - `issue-to-merge` fits kworkflow's 8,000-event budget at every percentile seen.
 - **Bytes bind before events.** A run's result holds every step's output, and a result over Temporal's 2 MB payload limit leaves the run stuck today ([kworkflow#77](https://github.com/kworkflow-dev/kworkflow/issues/77)). Agents keep replies short and put logs, diffs and recordings in storage as links.
-- Most of `issue-to-merge`'s bytes are GitHub CI events. The CI wait filters to `check_suite` completed events only.
+- Most of `issue-to-merge`'s bytes are GitHub CI events. The CI wait takes only completed runs of one named workflow.
 - A long Slack conversation, as in `ai-dlc`'s `elaborate`, needs continue-as-new. A per-file review over about 30 files needs a child workflow per item. Both are open in kworkflow#76.
 - A gate open for more than 6 days ends the agent's session, so `continueFrom` starts a new conversation after it.
 
