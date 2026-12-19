@@ -443,7 +443,25 @@ stages ──A2A──► coder, reviewer, adversary and the other subagents
 
 Option A keeps the teammate experience, which comes from the coordinator, and keeps gates out of the model's reach. Option B is worth revisiting only if the bridge's cost of running turns out higher than expected.
 
-**Check first: what kagent already offers.** kagent may ship a Slack integration, or an A2A client that serves as the front door, that could stand in for some of the bridge. If it does, the quickest path is to use it for mentions, DMs and the coordinator's replies, and to keep a small bridge only for gate buttons and run threads.
+**What kagent already offers (checked 2026-12-19 against v1.1.0).** kagent ships no Slack integration. The 0.x `AgentHarness` Slack channel was removed in 1.0, a community Slack bot ([kagent#1017](https://github.com/kagent-dev/kagent/pull/1017), now `apexlnc/kslack`) closed unmerged and speaks the 0.x approval format, and `kagent-dev/a2a-slack-template` is a one-command sample. No Slack MCP server can post Block Kit buttons, and MCP can't push a mention to an agent, so Option B would need a bridge anyway.
+
+kagent does cover the coordinator's side of Option A:
+- the `factory` agent, with kworkflow's MCP tools through a `RemoteMCPServer`;
+- one kagent session per Slack thread, keyed by the thread;
+- memory;
+- the 1.x human-in-the-loop extension, so the bridge can relay the coordinator's questions into the thread and send the answer back on the same task;
+- attributing each session to a person, through `X-User-Id` in kagent's default auth mode, or a per-user token behind a trusted proxy.
+
+So the bridge is ours to build, as one small Go service. It handles:
+- Slack events over Socket Mode;
+- the map from a Slack user to a person;
+- routing with no model in it;
+- relaying the coordinator's questions;
+- run threads and their gate buttons.
+
+kslack's thread-to-session keying and CAIPE's Slack bot (`cnoe-io/ai-platform-engineering`, fail-closed on-behalf-of authorization) are worth copying as patterns, not deploying.
+
+kagent's default auth mode trusts `X-User-Id` from anyone who can reach its controller. Until the bridge moves to per-user tokens behind a trusted proxy, a NetworkPolicy must let only the bridge reach kagent's A2A port. Gate authority doesn't depend on this, because gate clicks go from the bridge to kworkflow directly.
 
 ### Steering a run
 
