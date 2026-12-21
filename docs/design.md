@@ -21,7 +21,7 @@ Out of scope for the first version:
 | A Slack conversation to units of work | [`ai-dlc`](#the-ai-dlc-blueprint) | designed |
 | Watching a deploy | [`deploy-watch`](#the-deploy-watch-blueprint) | designed |
 | A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
-| A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | waiting on a spike |
+| A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | draft, waiting on kworkflow#76 |
 | Reviewing a pull request and replying in its conversation | `pr-review` | rollout step 1 |
 | CI | `ci` | rollout step 1, stages not written |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
@@ -379,7 +379,7 @@ It needs the `proof` stage earlier in the rollout, the Slack bridge, and a way t
 
 ## The `refactor` blueprint
 
-This blueprint is a draft, waiting on a spike. A refactor changes many repositories at once, such as renaming an API that other repositories call. The run plans the change, opens one pull request per repository, and merges them in dependency order.
+This blueprint is a draft. A refactor changes many repositories at once, such as renaming an API that other repositories call. The run plans the change, opens one pull request per repository, and merges them in dependency order.
 
 | Stage | Does | Gate |
 |---|---|---|
@@ -392,19 +392,26 @@ This blueprint is a draft, waiting on a spike. A refactor changes many repositor
 
 **Workspaces in kagent 1.1.** In kagent 1.1's CRDs, `Agent.spec.workspace.repositories` and `SandboxTemplate.spec.workspace.repositories` take at most one repository. kagent clones it into `/data/workspace` during the agent's golden preparation. kagent resolves a branch or tag then, and the workspace doesn't follow later moves. kagent grants the repository's credential only to preparation. The credential is either `credentialRef`, a Secret that holds the full `Authorization` value, or `credentialProvider`, through the egress gateway. So the running agent can't push with it.
 
-There are two ways to cover many repositories:
-- **(a) One Agent with an empty workspace** clones each repository at run time. A separate EgressPolicy grant adds the `Authorization` header to requests to the Git host, so the agent clones and pushes over HTTPS without seeing the token. kworkflow's [docs/git-egress.md](https://github.com/kworkflow-dev/kworkflow/blob/main/docs/git-egress.md) showed this on kagent 1.0.1, not yet on 1.1.
-- **(b) One Agent per repository**, each with that repository as its workspace. An agent step's `agentRef` is a fixed name, so a `forEach` item can't pick its Agent. The chart would write one `parallel` branch per repository from its values, up to `parallel`'s 50 branches, or start a child run per repository. Each Agent still needs a run-time grant to push.
+A spike on kagent 1.1.0 in a kind cluster tested this with an in-cluster Git server and a mock model. It found:
+- **Each session gets its own copy of `/data/workspace`.** A file one session wrote wasn't in another session of the same Agent.
+- **A prepared workspace goes stale.** kagent prepares it when the Agent is created, and again only when the Agent's spec changes. A push to the branch afterwards doesn't reach new sessions. Re-preparing took 18 to 45 seconds for a 100 MB repository. Agent status shows no commit, only revision hashes.
+- **A running agent can clone and push through an EgressPolicy.** The policy adds the `Authorization` header for the Git host, and git sends a placeholder that the Harness's `GIT_CONFIG_*` env sets. A search of each sandbox's files and process environments didn't find the credential. This held in a prepared workspace and an empty one.
+- **One agent turn cloned three repositories and pushed a branch to each.** The spike found no disk limit beyond the node's disk.
+- **Files survive.** A second turn on the same context saw the first turn's files and clones, also after the session had suspended.
+- **Snapshots are full copies.** Each suspend uploaded all of `/data`, about 315 MB for a 300 MB workspace, even with nothing changed.
+- **Each session holds one actor,** which reserves 1 CPU and 1 GiB. A 4-CPU worker ran 4 at once, and golden preparation competes for the same slots.
+- **A run can't pick the repository or the ref.** Both are fixed per Agent or SandboxTemplate. kagent#3971 (several repositories in one workspace) is open and needs design, with a draft in kagent#3994.
+- **Changing the ref broke `kagent agent session upgrade` once.** The session stayed stuck, and the worker logged "workspace receipt conflicts with the configured source". Start new sessions instead.
+
+**The design that follows.** One Agent with an empty workspace serves every repository. Each repository gets its own session, which clones that repository at run time through the EgressPolicy grant, makes the change and opens the pull request. Sessions are separate and run in parallel, so no Agent per repository is needed, nothing goes stale, and no session is upgraded. The costs:
+- Every session clones from scratch.
+- Every suspend uploads the whole workspace, so a session holds one repository, not all of them.
+- The run's fan-out must stay under the worker pool's free actor slots.
+- The EgressPolicy grant reaches every repository on the Git host it names for the whole session, so the GitHub App behind it is installed only on the repositories the blueprint may change.
+
+`cross_check` is the one stage that needs several repositories together. It clones the changed branches into one session.
 
 **Fan-out limits.** A `forEach` takes at most 200 items. Its item body is a list of agent, approval and `waitEvent` steps with no loop, so a pull request that fails review can't go back to its coder inside the item. Today a `forEach` stage compiles only as the one stage of its Workflow, with one step and `maxVisits: 1`, because of the stage history budget ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). So the stage graph above doesn't compile yet. Until #76 lands, the blueprint is either a linear Workflow with no rework loops, or a parent that starts a child run per repository, such as an `issue-to-merge` run. A large fan-out needs child runs anyway, to keep each repository's events out of the parent's history.
-
-**What the spike answers:**
-1. Is `/data/workspace` separate for each session of one Agent, or shared?
-2. How stale does a prepared workspace get, and when does kagent prepare it again?
-3. Can a running agent on kagent 1.1 push through an egress grant?
-4. How large is a workspace snapshot of a large repository?
-5. Do files in `/data/workspace` survive between `continueFrom` visits?
-6. Can a run pick the repository or the ref, or only the Agent's spec?
 
 ## Proportionate oversight
 
@@ -653,7 +660,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 6. `handoff`, Jira starts, `proof`, then the tool step for merges.
 7. `deploy-watch`.
 8. `ai-dlc`.
-9. `prototype`, and `refactor` after its spike.
+9. `prototype`, then `refactor`.
 
 Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
@@ -671,4 +678,4 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 4. Where do proof artifacts live for public repositories: signed URLs, or an authenticated viewer?
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
-7. Does `refactor` use one Agent that clones each repository at run time, or one Agent per repository? The spike in [The `refactor` blueprint](#the-refactor-blueprint) decides it.
+7. Answered. `refactor` uses one Agent with an empty workspace, and a session per repository that clones it at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
