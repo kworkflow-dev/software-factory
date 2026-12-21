@@ -1,6 +1,6 @@
 # Software factory design
 
-Status: draft for review, 2026-12-19.
+Status: draft for review, 2026-12-21.
 
 ## Goal
 
@@ -11,6 +11,20 @@ The first deployment works on issues in the `kworkflow-dev` organisation, so the
 Out of scope for the first version:
 - trackers other than GitHub Issues and Jira;
 - letting a model invent the next step. A model may choose among the transitions the workflow declares, and nothing else (see [How a stage decides where to go](#how-a-stage-decides-where-to-go)).
+
+## Use cases
+
+| Use case | Blueprint | Status |
+|---|---|---|
+| An issue to a merged pull request | [`issue-to-merge`](#the-issue-to-merge-blueprint) | designed |
+| The pilot, which takes a kworkflow issue labelled `factory` to a pull request the owner merges | `issue-to-merge`, [first cut](#rollout) | pilot |
+| A Slack conversation to units of work | [`ai-dlc`](#the-ai-dlc-blueprint) | designed |
+| Watching a deploy | [`deploy-watch`](#the-deploy-watch-blueprint) | designed |
+| A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
+| A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | waiting on a spike |
+| Reviewing a pull request and replying in its conversation | `pr-review` | rollout step 1 |
+| CI | `ci` | rollout step 1, stages not written |
+| A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
 
 ## How it is built
 
@@ -30,7 +44,7 @@ Charts are published to `oci://ghcr.io/kworkflow-dev/software-factory/charts/<na
 
 The factory is the first large user of kworkflow's API, so it will show where the API is hard to use. An earlier review of the API against Argo, Tekton, Testkube and GitHub Actions ([kworkflow#83](https://github.com/kworkflow-dev/kworkflow/issues/83)) found the core shape small, and these gaps at the edges:
 - a Workflow declares no inputs;
-- nobody can start a run by hand;
+- nobody can start a run by hand, which kworkflow#98 has since fixed with `POST /v1/runs`;
 - there is no offline lint;
 - there are two expression forms, bare CEL and `${{ }}` templates;
 - a wait's meaning is split between the Workflow and the EventSource.
@@ -44,8 +58,12 @@ The factory needs the first three, and stages add more surface. We should settle
 | `issue-to-merge` | An issue that is ready to work on | A merged pull request that closes the issue |
 | `ai-dlc` | A conversation in Slack about something to build | An approved spec, the units of work as issues, and each unit merged through `issue-to-merge` |
 | `deploy-watch` | A release or deploy of merged work | A verdict on the change's metrics, and a revert proposal if they regressed |
+| `pr-review` | A pull request that opens, or a reply in its conversation | Review comments, and a reply to each question asked of the reviewer |
+| `ci` | A CI result on a pull request | Not written yet |
+| `prototype` | A designer's request in Slack | A deployed prototype, its screenshots and its link, shared in the thread |
+| `refactor` | A change that spans many repositories | One pull request per repository, merged in dependency order |
 
-`issue-to-merge` comes first, and the other two build on it.
+`pr-review` and `ci` are linear Workflows. `pr-review` starts from kworkflow's [`examples/pr-review`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pr-review), which reviews a pull request when it opens and doesn't yet reply in its conversation. kworkflow has no `ci` example. `issue-to-merge` comes first among the stage blueprints, and the others build on it.
 
 ### Where the models come from
 
@@ -66,7 +84,9 @@ All three borrow AI-DLC's capped loop-backs and its rule that a rework asks for 
 | A Slack message | A person asks the coordinator agent in a channel. The coordinator answers quick questions itself, and starts a run for real work through kworkflow's `startRun` tool, linking the thread as the run's conversation. |
 | By hand | The inbox or the CLI, through kworkflow's run API. |
 
-The coordinator is one kagent agent with MCP tools from kworkflow: `startRun`, `sendToRun`, `answerTask`, `runStatus` and `listRuns`. It never holds the only copy of where work stands. Anything with gates, loops or deadlines runs as a workflow run.
+The coordinator is one kagent agent with four MCP tools from kworkflow's authoring server: `startRun`, `sendToRun`, `runStatus` and `listRuns` (kworkflow#99). It never holds the only copy of where work stands. Anything with gates, loops or deadlines runs as a workflow run. No tool answers a gate. People answer gates, in the inbox or with Slack buttons.
+
+A Workflow that the coordinator starts lists it in `spec.allowedStarters.agents`. kworkflow refuses an agent's `startRun` on a Workflow whose task policy sets `excludeInitiator`, because the run can't name the person who asked the agent (see [Separation of duties](#separation-of-duties)).
 
 ## The `issue-to-merge` blueprint
 
@@ -297,7 +317,18 @@ Each agent stage reads what sent the run back, through its `data`:
 
 ### Separation of duties
 
-With one maintainer, the gates use `separationOfDuties: none`. With more, the merge gate uses `excludeInitiator`. Then the trigger must start on an event whose sender is the issue's author, such as `issues.opened`, and not on a maintainer adding a label.
+With one maintainer, the gates use `separationOfDuties: none`.
+
+With more, a Workflow can't yet have both `excludeInitiator` and starts from the coordinator:
+- **Trigger starts.** The merge gate can use `excludeInitiator`. Then the trigger must start on an event whose sender is the issue's author, such as `issues.opened`, and not on a maintainer adding a label.
+- **Coordinator starts.** kworkflow refuses an agent's `startRun` on any Workflow whose task policy sets `excludeInitiator` ([kworkflow#99](https://github.com/kworkflow-dev/kworkflow/pull/99)). So the gates on a Workflow the coordinator starts name their approvers in `users` or `groups`. This holds until kworkflow records the person behind a coordinator's start ([kworkflow#93](https://github.com/kworkflow-dev/kworkflow/issues/93), item 2).
+
+### From Jira to a person's workspace
+
+A Jira ticket starts `issue-to-merge`. A person approves the plan in Slack, finishes the work in their own Coder workspace and opens the pull request. This uses the same blueprint with three changes:
+- a Jira start, which needs a Jira webhook profile in kworkflow (not filed yet);
+- a `plan_approval` that a person answers with Slack buttons, which needs the Slack bridge (kworkflow#67, and #93 items 1 to 3);
+- a transition from `plan_approval` to `handoff`. Today `handoff` is reached only from `stuck`, so the graph needs that new edge, chosen by an input such as a `handoff` label or by the gate's answer. `handoff` opens Coder by default, which settles open question 5 for this case.
 
 ## The `ai-dlc` blueprint
 
@@ -323,6 +354,57 @@ It needs two kworkflow features that `issue-to-merge` doesn't: a conversation st
 | `revert_approval` | Shows the metrics, the change, and a revert pull request. | "Revert PR #M?" |
 
 The comparison is a deterministic threshold check on the queried numbers. A model chooses the metrics and writes the summary, but doesn't decide the verdict. It needs a delay step for the poll loop, and a compute step for the comparison.
+
+## The `prototype` blueprint
+
+A designer wants to try a change to a product, or build a proof of concept, and show it running to other people. The code may never reach production. [Issue #2](https://github.com/kworkflow-dev/software-factory/issues/2) has the full proposal.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `brief` | The coordinator agrees with the designer in the Slack thread what to build and who will see it. | "Build this?" |
+| `repo` | Pushes to a `proto/<slug>` branch of the product's repository, or creates a repository from a template. | none |
+| `build` | A coder agent builds it. A reply in the thread sends the stage round again with `continueFrom`. | none |
+| `deploy` | Deploys the branch to a test environment and waits until it is healthy. | none |
+| `proof` | Takes Playwright screenshots or a short video of the deployed app. | none |
+| `share` | Posts the link, the screenshots and the commit to the thread and the issue. | "Share it, or another round?" Another round goes back to `build`. |
+| `retire` | Keeps the run open while the prototype is deployed. | "Is this still in use?" |
+
+The run merges nothing.
+
+**Cleanup.** The factory doesn't tear prototypes down. `retire` is an approval whose policy sets kworkflow's `remind`, so a notifier asks the owner every 14 days whether the prototype is still in use. The blueprint's open runs are the list of live prototypes, and `listRuns` shows them. A person removes the deployment, then answers the task.
+
+**Two factories.** When the product's repository exists, each prototype is a branch in it, and nothing merges to `main`. When none exists, `repo` creates one from a template in a configured organisation. Only this blueprint needs the GitHub App's permission to create repositories.
+
+It needs the `proof` stage earlier in the rollout, the Slack bridge, and a way to deploy to the test environment. The coordinator's run tools and `remind` exist in kworkflow. The issue's open questions are how `deploy` works, who may open the link, and where screenshots live (open question 4).
+
+## The `refactor` blueprint
+
+This blueprint is a draft, waiting on a spike. A refactor changes many repositories at once, such as renaming an API that other repositories call. The run plans the change, opens one pull request per repository, and merges them in dependency order.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `plan` | An agent inventories the repositories and the change, and returns a plan with one unit per repository: the repository, the change, and the units it depends on. | none |
+| `plan_approval` | Shows the plan. | "Refactor these repositories?" Rejected: back to `plan` with the reason. |
+| `change` | For each unit, a coder changes the repository and opens a pull request. The item then waits for that pull request's CI and has it reviewed. | none |
+| `cross_check` | An agent checks the pull requests together, for example by building each dependent repository against the changed ones. | none |
+| `merge_order` | Shows the pull requests, their CI and review results, and the merge order. | "Merge in this order?" |
+| `merge` | Merges the pull requests in dependency order, one at a time. | Behind `merge_order` |
+
+**Workspaces in kagent 1.1.** In kagent 1.1's CRDs, `Agent.spec.workspace.repositories` and `SandboxTemplate.spec.workspace.repositories` take at most one repository. kagent clones it into `/data/workspace` during the agent's golden preparation. kagent resolves a branch or tag then, and the workspace doesn't follow later moves. kagent grants the repository's credential only to preparation. The credential is either `credentialRef`, a Secret that holds the full `Authorization` value, or `credentialProvider`, through the egress gateway. So the running agent can't push with it.
+
+There are two ways to cover many repositories:
+- **(a) One Agent with an empty workspace** clones each repository at run time. A separate EgressPolicy grant adds the `Authorization` header to requests to the Git host, so the agent clones and pushes over HTTPS without seeing the token. kworkflow's [docs/git-egress.md](https://github.com/kworkflow-dev/kworkflow/blob/main/docs/git-egress.md) showed this on kagent 1.0.1, not yet on 1.1.
+- **(b) One Agent per repository**, each with that repository as its workspace. An agent step's `agentRef` is a fixed name, so a `forEach` item can't pick its Agent. The chart would write one `parallel` branch per repository from its values, up to `parallel`'s 50 branches, or start a child run per repository. Each Agent still needs a run-time grant to push.
+
+**Fan-out limits.** A `forEach` takes at most 200 items. Its item body is a list of agent, approval and `waitEvent` steps with no loop, so a pull request that fails review can't go back to its coder inside the item. Today a `forEach` stage compiles only as the one stage of its Workflow, with one step and `maxVisits: 1`, because of the stage history budget ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). So the stage graph above doesn't compile yet. Until #76 lands, the blueprint is either a linear Workflow with no rework loops, or a parent that starts a child run per repository, such as an `issue-to-merge` run. A large fan-out needs child runs anyway, to keep each repository's events out of the parent's history.
+
+**What the spike answers:**
+1. Is `/data/workspace` separate for each session of one Agent, or shared?
+2. How stale does a prepared workspace get, and when does kagent prepare it again?
+3. Can a running agent on kagent 1.1 push through an egress grant?
+4. How large is a workspace snapshot of a large repository?
+5. Do files in `/data/workspace` survive between `continueFrom` visits?
+6. Can a run pick the repository or the ref, or only the Agent's spec?
 
 ## Proportionate oversight
 
@@ -444,7 +526,7 @@ Slack ──► bridge (no model: Socket Mode, identity mapping, buttons)
             ├─ message in a run's thread ──────► kworkflow run messages, attributed to the sender
             ├─ @factory mention or DM ─────────► coordinator agent (kagent, A2A), with the sender's identity
             └─ run status events ──────────────► coordinator, which writes the update in the thread
-coordinator ──MCP──► kworkflow: startRun, runStatus, listRuns, sendToRun (no answerTask)
+coordinator ──MCP──► kworkflow: startRun, runStatus, listRuns, sendToRun
 stages ──A2A──► coder, reviewer, adversary and the other subagents
 ```
 
@@ -528,7 +610,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | Slack conversation | 20 messages: about 800 events | 200 messages: about 7,500 events |
 
 - `issue-to-merge` fits kworkflow's 8,000-event budget at every percentile seen.
-- **Bytes bind before events.** A run's result holds every step's output, and a result over Temporal's 2 MB payload limit leaves the run stuck today ([kworkflow#77](https://github.com/kworkflow-dev/kworkflow/issues/77)). Agents keep replies short and put logs, diffs and recordings in storage as links.
+- **Bytes bind before events.** A run's result holds every step's output. Without external storage, a result over 1.5 MiB fails the run with `ResultTooLarge`, and an agent reply over 256 KiB fails its step with `OutputTooLarge` ([kworkflow#91](https://github.com/kworkflow-dev/kworkflow/pull/91), which fixed the stuck runs in #77). Agents keep replies short and put logs, diffs and recordings in storage as links.
 - Most of `issue-to-merge`'s bytes are GitHub CI events. The CI wait takes only completed runs of one named workflow.
 - A long Slack conversation, as in `ai-dlc`'s `elaborate`, needs continue-as-new. A per-file review over about 30 files needs a child workflow per item. Both are open in kworkflow#76.
 - A gate open for more than 6 days ends the agent's session, so `continueFrom` starts a new conversation after it.
@@ -537,13 +619,16 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 
 | Need | kworkflow work | Needed for |
 |---|---|---|
-| Stages, transitions, visit counts | #66: A1 (#71, merged), A2 engine | `issue-to-merge` |
-| `continueFrom` | #66: A3, after checking kagent 1.1 accepts a new message on a finished conversation | `issue-to-merge` |
-| Fix stuck oversize runs | #77 | `issue-to-merge` |
+| Stages, transitions, visit counts | done: #71, #82 | `issue-to-merge` |
+| `continueFrom` | done: #84 | `issue-to-merge` |
+| Fix stuck oversize runs | done: #91 fixed #77 | `issue-to-merge` |
 | Unknown fields on a step result | #78 | safe `visits` guards |
-| Run status, messages, and starting a run by API | #67: B1, B2, and `POST /v1/runs` | Slack, the coordinator, starting by hand |
-| Slack bridge and the coordinator's MCP run tools | #67 | @factory, Slack starts and steering |
-| Messages queued on a run for the next agent visit | #67 | steering `issue-to-merge` |
+| Run status | done: #88 | Slack, the coordinator |
+| Messages queued on a run for the next agent visit | done: #92 | steering `issue-to-merge` |
+| Starting a run by API, `POST /v1/runs` | done: #98 | starting by hand |
+| The coordinator's MCP run tools | done: #99 | @factory, Slack starts |
+| Recording the person behind a coordinator's start | #93 item 2 | `excludeInitiator` on runs the coordinator starts |
+| Slack bridge | #67, #93 items 1 to 3 | @factory, Slack gates and steering |
 | Jira webhook profile | to file | Jira starts |
 | Listening conversation stage | #67 | `ai-dlc` |
 | Workflow-call step, or a run that waits on runs it starts | roadmap | `ai-dlc` |
@@ -552,20 +637,23 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | Cleanup stage that always runs | to file | Kubernetes dev and test |
 | `isolated` agent stages, a `decide` step | to file | reviews, model decisions |
 | Separation of duties across gates, so the independent reviewer can't also approve the merge | to file | high-risk changes |
-| Measured budget, `forEach` items | #76 | per-file review |
+| Measured budget, `forEach` items | #76 | per-file review, `refactor` |
+| A child run per `forEach` item, or a `forEach` stage in a looping graph | #76 | `refactor` |
 | Model-quota failure and trigger auto-pause | to file | model budget |
 | Offline `kworkflow compile -f` | roadmap | this repository's CI |
 | API review before v1beta1 | #83 | every blueprint |
 
 ## Rollout
 
-1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints moved from kworkflow's examples.
-2. `issue-to-merge`, small path only, once kworkflow releases stages and `continueFrom`. It works on one kworkflow-dev repository, behind required review on `main`, started by a label.
-3. The large path: `spec` and `plan_approval`.
-4. Slack: threads, gate buttons, and starting a run from the coordinator.
-5. `handoff`, Jira starts, `proof`, then the tool step for merges.
-6. `deploy-watch`.
-7. `ai-dlc`.
+1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints.
+2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model at first. Review stays on a hosted model, as [Safety](#safety) requires.
+3. The rest of the small path: `intake`, the oversight levels and the `merger` agent.
+4. The large path: `spec` and `plan_approval`.
+5. Slack: threads, gate buttons, and starting a run from the coordinator.
+6. `handoff`, Jira starts, `proof`, then the tool step for merges.
+7. `deploy-watch`.
+8. `ai-dlc`.
+9. `prototype`, and `refactor` after its spike.
 
 Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
@@ -577,9 +665,10 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 
 ## Open questions
 
-1. Does kagent 1.1 accept a new message on the context of a finished task? `continueFrom` depends on it.
+1. Answered. kagent 1.1 accepts a new message on a finished task's context, and kworkflow's `continueFrom` relies on it (kworkflow#84).
 2. Can an agent's output be checked against a schema, so CEL can rely on `verdict`, `risk` and `alignment`? Until then, a missing field makes the transition's condition fail, which fails the run.
 3. Should the merge gate ask again when the head commit changes after approval? Until it does, branch protection that dismisses stale reviews covers it.
 4. Where do proof artifacts live for public repositories: signed URLs, or an authenticated viewer?
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
+7. Does `refactor` use one Agent that clones each repository at run time, or one Agent per repository? The spike in [The `refactor` blueprint](#the-refactor-blueprint) decides it.
