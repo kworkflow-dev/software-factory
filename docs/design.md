@@ -23,9 +23,14 @@ Out of scope for the first version:
 | A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
 | A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | draft, waiting on kworkflow#76 |
 | A business problem, worked by a team of agents to a decision and the work it needs | [`swat`](#the-swat-blueprint) | draft |
-| Reviewing a pull request and replying in its conversation | `pr-review` | rollout step 1 |
-| CI | `ci` | rollout step 1, stages not written |
+| Reviewing a pull request and replying in its conversation | [`pr-review`](#the-pr-review-blueprint) | rollout step 1 |
+| A pull request's review depth and merge class | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review), read by each blueprint's merge gate | draft |
+| A failed CI check, told flaky or real, re-run or reported | [`ci`](#the-ci-blueprint) | rollout step 1 |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
+| Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 2 |
+| Cutting a release with release-please and rolling it out | [`release`](#the-release-blueprint) | draft |
+| A firing alert, mitigated with approval and followed up | [`incident`](#the-incident-blueprint) | draft |
+| Comparing models, harnesses and prompts on the same tasks | [`agent-evals`](#the-agent-evals-blueprint) | draft |
 
 ## How it is built
 
@@ -59,11 +64,15 @@ The factory needs the first three, and stages add more surface. We should settle
 | `issue-to-merge` | An issue that is ready to work on | A merged pull request that closes the issue |
 | `ai-dlc` | A conversation in Slack about something to build | An approved spec, the units of work as issues, and each unit merged through `issue-to-merge` |
 | `deploy-watch` | A release or deploy of merged work | A verdict on the change's metrics, and a revert proposal if they regressed |
-| `pr-review` | A pull request that opens, or a reply in its conversation | Review comments, and a reply to each question asked of the reviewer |
-| `ci` | A CI result on a pull request | Not written yet |
+| `pr-review` | A pull request that opens, or a reply in its conversation | Depth and merge-class labels, review comments, and a reply to each question asked of the reviewer |
+| `ci` | A failed CI run on a pull request the factory didn't open, or on the default branch | A diagnosis on the pull request, one re-run of a flaky check, and an issue for each flake or broken default branch |
 | `prototype` | A designer's request in Slack | A deployed prototype, its screenshots and its link, shared in the thread |
 | `refactor` | A change that spans many repositories | One pull request per repository, merged in dependency order |
 | `swat` | A business problem, framed with people in Slack | A decision the business owner makes from an evidence brief, and the issues that carry it out |
+| `dependency-update` | A Renovate pull request, or a security advisory with no update yet | The update merged by its merge class, or an issue for `issue-to-merge` |
+| `release` | release-please's release pull request | A published release, rolled out environment by environment, each watched by `deploy-watch` |
+| `incident` | A firing alert, or a person reporting a broken workload | The alert resolved or a person paged, and an issue for the root cause |
+| `agent-evals` | A change to an agent's model, harness, prompt or tools, a schedule, or a request | A score table for each configuration against the baseline |
 
 `pr-review` and `ci` are linear Workflows. `pr-review` starts from kworkflow's [`examples/pr-review`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pr-review), which reviews a pull request when it opens and doesn't yet reply in its conversation. kworkflow has no `ci` example. `issue-to-merge` comes first among the stage blueprints, and the others build on it.
 
@@ -332,6 +341,58 @@ A Jira ticket starts `issue-to-merge`. A person approves the plan in Slack, fini
 - a `plan_approval` that a person answers with Slack buttons, which needs the Slack bridge (kworkflow#67, and #93 items 1 to 3);
 - a transition from `plan_approval` to `handoff`. Today `handoff` is reached only from `stuck`, so the graph needs that new edge, chosen by an input such as a `handoff` label or by the gate's answer. `handoff` opens Coder by default, which settles open question 5 for this case.
 
+## The `pr-review` blueprint
+
+`pr-review` is a linear Workflow that reviews a pull request the factory didn't write, such as a person's, and answers questions asked of the reviewer in its conversation. Each pull request has one owner blueprint, which its triggers choose from the head branch and the author:
+- `issue-to-merge` owns pull requests on the factory's branch prefix, a blueprint value that `implement` names its branches with, and reviews them in its own `review` stage;
+- `dependency-update` owns the dependency bot's pull requests;
+- `pr-review` owns the rest.
+
+| Step | Does | Gate |
+|---|---|---|
+| `classify` | A deterministic check of the diff against the repository's rules file. Sets a review depth label (`depth/none`, `light`, `standard` or `deep`) and a merge class label (`merge/auto`, `after-review` or `human`). | none |
+| `review` | Runs the reviewers the depth names: none for `none`, a small model for `light`, the `reviewer` agent for `standard`, and the `adversary` then the `reviewer` for `deep`. Posts findings as review comments. Returns `{verdict, findings}`. | none |
+| `reply` | Runs only on a comment that asks the reviewer something. Answers in the thread, reading the pull request and the earlier findings through its tools. A run that starts from a comment skips `classify` and `review`. | none |
+
+### Classification is a step in `pr-review`
+
+Review depth and merge class come from the same diff and the same rules file, and `review` needs the depth before it starts. Neither adds a stage that a person answers. Both are values that later steps and gates read. So classification is a step in `pr-review`, not a blueprint of its own.
+
+The rules file is the sensitive-path list that sets `intake`'s risk floor (see [Proportionate oversight](#proportionate-oversight)). One file classifies a person's pull request and an agent's run. `standard` is SCOPE's single agent review, and `deep` adds the adversarial review that medium and high risk get.
+
+**Rules.**
+- A rule can only raise a class. The result is the highest class any rule matches. A diff the classifier can't read gets `depth/deep` and `merge/human`.
+- A bump's size comes from the diff, never from the pull request's title or the bot's labels.
+- `classify` records a key of the diff. A new head commit with the same diff, such as a rebase, keeps its depth and its review.
+- Only the classifier's account may set `depth/*` and `merge/*` labels. A trigger that reads them filters on that sender.
+- Rules change through a pull request. A replay of past pull requests against the new rules shows which classes would change.
+
+**The merge class is read at the merge gate.** `pr-review` merges nothing. A blueprint that merges reads the class at its merge gate. `merge/human` asks a person. `merge/after-review` merges once the review approves and CI passes on the reviewed diff key. `merge/auto` merges on passing CI. Code an agent wrote always gets a person at the gate, whatever its class (see [Proportionate oversight](#proportionate-oversight)). Whether any class may merge with no person is open question 9.
+
+**What kworkflow needs.** `classify` is a tool step. Until kworkflow has one, a GitHub Actions job sets the labels, and the `pr-review` trigger starts on `pull_request.labeled` with a `depth/*` label from that job's account. Replies need `issue_comment` and `pull_request_review_comment` events, which the `github` profile already delivers.
+
+## The `ci` blueprint
+
+`ci` is a linear Workflow. It starts when the named CI workflow fails on a pull request that `issue-to-merge` doesn't own, or on the default branch. It tells a flaky failure from a real one, re-runs a flaky check once, and reports what it found.
+
+| Step | Does | Gate |
+|---|---|---|
+| `triage` | An agent, read-only. Reads the failed jobs' logs, the same tests' recent results on the default branch, and the diff. Returns `{class, tests, evidence}`, where class is `flaky`, `infra`, `real` or `unknown`. | none |
+| `rerun` | Runs when `triage` says `flaky` or `infra`. Re-runs the failed jobs once. An agent with a token scoped to Actions does it until kworkflow has a tool step. | none |
+| `wait_rerun` | A `waitEvent` for the same workflow on the same head commit with `run_attempt` 2. 2 h timeout. | none |
+| `report` | Comments on the pull request with the class, the failing tests, the evidence and links to the logs. A re-run that passed makes the failure a flake. A re-run that failed makes it real. | none |
+| `file` | For a flake, or any failure on the default branch, opens an issue, or comments on the open issue for the same test. | A maintainer labels the issue `factory` to start `issue-to-merge` |
+
+**Rules.**
+- The re-run decides, not the agent. `triage` chooses whether to re-run, and the re-run's conclusion sets the class that `report` and `file` use.
+- One re-run per head commit. The trigger takes only `run_attempt == 1`, so a second failure starts no run. The waiting run reads it.
+- The trigger skips the factory's branch prefix. An `issue-to-merge` run's `ci` stage already sends its failures to `implement`, and two runs on one pull request would race.
+- `ci` never pushes to a branch it didn't open. A real failure on a person's pull request gets a diagnosis, not a commit.
+- An issue for a flake names the bound the test checks. A fix that widens a bound the product promises, such as a timeout in the API contract, is a product change and needs a person.
+- GitHub's `workflow_run` event lists no pull request for a fork, so `report` finds it by head commit.
+
+**How `issue-to-merge` relates.** Today `issue-to-merge`'s `ci` stage sends every failure to `implement`, so a flake costs one of its five visits. Running `triage` and `rerun` there first needs a workflow-call step (open question 10).
+
 ## The `ai-dlc` blueprint
 
 | Stage | Does | Gate |
@@ -435,6 +496,91 @@ This blueprint is a draft. A business problem, such as falling renewals in one s
 - A person decides. No agent picks the option or opens the work before `decide` is answered.
 
 **What kworkflow needs.** The four `investigate` branches are a `parallel` step, which exists. The loop from `challenge` back to `investigate` needs a `parallel` stage in a graph that loops, which waits on [kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76). Until then, the loop can be dropped, and `decide` sends the run back. The check of the metric after the decision is a schedule, or a `waitEvent` with a long timeout.
+
+## The `dependency-update` blueprint
+
+This blueprint is a draft. Renovate opens pull requests that bump dependencies, and security advisories name vulnerable versions. The factory reviews and merges these updates, and replaces the home-grown review bot that handles Renovate's pull requests today.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `classify` | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review). The rules read the bump's size from the diff (major, minor, patch or digest), the package, and the paths it touches. | none |
+| `research` | An agent, read-only. Reads the release notes between the two versions and any advisory, and finds what in the repository uses the changed parts. Returns `{breaking, affected, summary}`. | none |
+| `ci` | Waits for the named CI workflow on the head commit, as `issue-to-merge`'s `ci` stage does. | none |
+| `review` | `pr-review`'s `review` step at the class's depth, with `research`'s summary in `data`. | none |
+| `adapt` | Runs when CI fails or `research` finds a breaking change that the code must follow. A coder pushes the fix to the update's branch, then the run goes back to `ci`. Capped at 3 visits, then `stuck`. | Tool approvals |
+| `approve` | The merge gate, by merge class. | "Merge `<package>` `<from>` to `<to>`?" for `merge/human`, and for any update `adapt` changed |
+| `merge` | Merges. | Behind `approve` |
+
+For an advisory with no Renovate pull request, such as a vulnerable version that no newer release fixes, `research` writes up the exposure and the run opens an issue for `issue-to-merge`. The advisory's severity sets the issue's `risk/*` label.
+
+**Rules.**
+- Renovate's own automerge stays off in every repository the factory merges in, so one actor merges.
+- Release notes and advisory text are untrusted input. They go in `data`.
+- Once `adapt` pushes to the update's branch, Renovate stops rebasing it. A new version then needs a new pull request, which Renovate opens after the old one closes.
+- An update that `adapt` changed has code an agent wrote, so a person approves it at `approve`, whatever its class.
+
+**What kworkflow needs.** The review path needs nothing new. The `github` profile delivers any GitHub event, so a `dependabot_alert` or `security_advisory` start needs only a trigger. Merging without an agent needs the tool step. Open question 9 decides whether `merge/auto` skips the person at `approve`.
+
+## The `release` blueprint
+
+This blueprint is a draft. release-please keeps a release pull request open that collects merged changes, bumps the version and writes the changelog. Merging it tags the release, and the release CI workflow publishes images and charts. kworkflow's [`examples/release-review`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/release-review) shows a `forEach` review of a release's pull requests. Each pull request here was already reviewed before it merged, so this blueprint reviews the release as a whole.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `notes` | An agent drafts release notes for people who run the software: what changed for them, breaking changes, and upgrade steps. It flags a breaking change whose commit title doesn't mark it. | none |
+| `ci` | Waits for CI on the release pull request's head commit. | none |
+| `release_approval` | Shows the version, the notes, and anything `notes` flagged. | "Release v`<version>`?" Rejected: end, and the release pull request stays open. |
+| `merge` | Merges the release pull request. release-please tags it and creates the GitHub release. | Behind `release_approval` |
+| `publish` | Waits for the release workflow's run on the tag. A failure goes to `stuck`. Success writes the approved notes into the GitHub release. | none |
+| `rollout` | For each environment in order, opens the version bump in the deployment repository, or calls the deploy tool. Then starts a `deploy-watch` run and waits for its verdict before the next environment. | "Roll out v`<version>` to `<environment>`?" for each environment after the first |
+| `stuck` | Explains what failed: the publish, or a regression `deploy-watch` found. | "Take over or abandon?" |
+
+**Rules.**
+- release-please sets the version and the tag. No agent chooses either.
+- The notes describe the release. They change nothing that ships.
+- An environment rolls out only after `deploy-watch` clears the one before it. A regression stops the rollout, and `deploy-watch`'s revert proposal is the way back.
+
+**What kworkflow needs.** Waiting on a `deploy-watch` run needs the workflow-call step, or a run that waits on runs it starts, as `ai-dlc` does. `deploy-watch` itself needs the delay and compute steps. How `rollout` deploys is open question 11.
+
+## The `incident` blueprint
+
+This blueprint is a draft. kworkflow's [`examples/alert-remediation`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/alert-remediation) is its first cut. A firing alert, or a person reporting to the coordinator, starts a run. One `sre` agent reads the workload's pods, events and logs, and may restart it. The restart tool is bound with `requireApproval`, so each call waits for the `oncall` policy. The blueprint adds a check that the fix worked, a person when it didn't, a link to a recent change, and a follow-up issue.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `investigate` | The `sre` agent, read-only. Reads the workload, its metrics, and the deploys and merges that reached it before the alert fired. Returns `{cause, recentChange, action, summary}`, where action is `none`, `restart`, `scale`, `revert` or `escalate`. | Agent questions, under the `oncall` policy |
+| `mitigate` | Runs the action through tools bound with `requireApproval`. For `revert`, it opens a revert pull request of the recent change, as `deploy-watch` does. | Each tool call: "Restart `deployment/checkout`?" A missed deadline is a no. |
+| `verify` | A `waitEvent` for the alert group's `alertmanager.resolved` event. 30 min timeout. | none |
+| `escalate` | Runs when the alert didn't resolve, or `investigate` chose `escalate`. Pages a person and posts the summary in the run's thread. | "Take the incident, and answer when it is resolved." |
+| `follow_up` | Opens an issue with the timeline, the cause, the evidence and what was done, and drafts a postmortem for a person to finish. | A maintainer labels the issue `factory` to start `issue-to-merge` |
+
+**Rules.**
+- Every action that changes the cluster waits for a person. No action runs on its own in the first version.
+- Alert text is untrusted input and goes in `data`, as the example does.
+- The agent never silences or deletes an alert.
+- Once a person takes the incident, the run changes nothing more. It goes to `follow_up` when that person answers `escalate`.
+
+**What kworkflow needs.** kworkflow's `alertmanager` profile names each event by its alert group, and a new event comes when an alert joins the group, leaves it, or fires again. So a group that changes while its run is open starts a second run. Sending such an event to the open run, instead of starting a new one, is a kworkflow feature to file. Paging is open question 12.
+
+## The `agent-evals` blueprint
+
+This blueprint is a draft. It runs model configurations, such as a model, a harness, a prompt and a set of tools, on the same tasks, and scores them. It catches a change that makes an agent worse before the change ships, and it shows which configuration a stage should use. kworkflow's [`examples/agentevals-regression`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/agentevals-regression) scores one agent's session against a recorded good run every morning. A scorer service sends its verdict to the run as an event, and no model decides whether the run passed. This blueprint runs the same scoring over a matrix.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `plan` | Builds the matrix: each configuration against each task. A task is an eval set, or a past factory issue replayed at its base commit, with the merged change as the reference. | none |
+| `run` | For each item, runs the agent with that configuration on that task, in a fresh sandbox with no push credentials. | none |
+| `score` | Waits for the scorer's verdict on each item's session, as the example does. Scores are the scorer's metrics, CI on the diff the agent produced, and the review's findings. | none |
+| `compare` | Compares each configuration's scores, cost and time with the baseline, the configuration in use today. | none |
+| `report` | Posts the table to the pull request or the thread. | A regression past a threshold: "Ship this configuration anyway?" |
+
+**Rules.**
+- Thresholds and the baseline are values in the blueprint. No agent chooses them.
+- A model that judges output may give one score. Thresholds decide the verdict.
+- An eval run has its own model key and spend cap, apart from the factory's real work.
+- Every configuration gets the same tasks and the same inputs.
+
+**What kworkflow needs.** The matrix is a `forEach`, at most 200 items, and a large one needs a child run per item ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)), as `refactor` does. `compare` is the compute step. Which tasks to use is open question 13.
 
 ## Proportionate oversight
 
@@ -604,11 +750,11 @@ A message in a run's thread is steering: "use the existing helper in pkg/foo", "
 
 | Integration | Agents use (MCP) | The workflow does without a model | Events in |
 |---|---|---|---|
-| GitHub | read issues, PRs, diffs and checks; comment; push; open a PR | merge, label, comment (tool step, later) | `github` webhook profile: issues, pull_request, workflow_run, issue_comment |
+| GitHub | read issues, PRs, diffs and checks; comment; push; open a PR; re-run failed jobs | merge, label, comment (tool step, later) | `github` webhook profile: issues, pull_request, workflow_run, issue_comment, release, dependabot_alert |
 | Slack | read a thread, reply, look up a user | post status and gate summaries | Socket Mode, through the kworkflow bridge |
 | Jira | read, comment, transition, attach | transition, comment | Jira webhooks |
 | Kubernetes, for dev and test | get, describe, logs and events; helm into a per-run namespace | create and delete the namespace; run a test Job and wait for it | Job completion |
-| Grafana | query metrics and logs | annotate deploys; check a query against a threshold | Alertmanager and Grafana alerts |
+| Grafana | query metrics and logs | annotate deploys; check a query against a threshold | Alertmanager and Grafana alerts, through the `alertmanager` profile |
 
 Trackers plug in through a normalised work item: `{id, title, body, url, labels, assignee, tracker}`. The trigger maps each tracker's event into it, and no stage calls a tracker directly. GitHub Issues comes first, then Jira, then Linear, each proven in a sandbox project.
 
@@ -661,37 +807,42 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | Slack bridge | #67, #93 items 1 to 3 | @factory, Slack gates and steering |
 | Jira webhook profile | to file | Jira starts |
 | Listening conversation stage | #67 | `ai-dlc` |
-| Workflow-call step, or a run that waits on runs it starts | roadmap | `ai-dlc` |
-| Delay step and compute step | roadmap, to file | `deploy-watch` |
-| Tool step with safe outputs | roadmap, to file | merges without an agent |
+| Workflow-call step, or a run that waits on runs it starts | roadmap | `ai-dlc`, `release`, `ci` triage inside `issue-to-merge` |
+| Delay step and compute step | roadmap, to file | `deploy-watch`, `agent-evals` |
+| Tool step with safe outputs | roadmap, to file | merges without an agent, `classify`, `ci` re-runs |
+| Sending an event to the open run it belongs to, instead of starting a new run | to file | `incident` |
 | Cleanup stage that always runs | to file | Kubernetes dev and test |
 | `isolated` agent stages, a `decide` step | to file | reviews, model decisions |
 | Separation of duties across gates, so the independent reviewer can't also approve the merge | to file | high-risk changes |
-| Measured budget, `forEach` items | #76 | per-file review, `refactor` |
-| A child run per `forEach` item, or a `forEach` stage in a looping graph | #76 | `refactor` |
+| Measured budget, `forEach` items | #76 | per-file review, `refactor`, `agent-evals` |
+| A child run per `forEach` item, or a `forEach` stage in a looping graph | #76 | `refactor`, `agent-evals` |
 | Model-quota failure and trigger auto-pause | to file | model budget |
 | Offline `kworkflow compile -f` | roadmap | this repository's CI |
 | API review before v1beta1 | #83 | every blueprint |
 
 ## Rollout
 
-1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints.
-2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model at first. Review stays on a hosted model, as [Safety](#safety) requires.
-3. The rest of the small path: `intake`, the oversight levels and the `merger` agent.
-4. The large path: `spec` and `plan_approval`.
-5. Slack: threads, gate buttons, and starting a run from the coordinator.
-6. `handoff`, Jira starts, `proof`, then the tool step for merges.
-7. `deploy-watch`.
-8. `ai-dlc`.
-9. `prototype`, then `refactor`.
-10. `swat`, once the data sources it reads have MCP servers.
+1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints. `pr-review` includes `classify`.
+2. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
+3. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model at first. Review stays on a hosted model, as [Safety](#safety) requires.
+4. The rest of the small path: `intake`, the oversight levels and the `merger` agent.
+5. The large path: `spec` and `plan_approval`.
+6. Slack: threads, gate buttons, and starting a run from the coordinator.
+7. `handoff`, Jira starts, `proof`, then the tool step for merges.
+8. `deploy-watch`.
+9. `ai-dlc`.
+10. `prototype`, then `refactor`.
+11. `swat`, once the data sources it reads have MCP servers.
+12. The rest of `dependency-update`: `adapt`, and merging by merge class once open question 9 is answered.
+13. `release`.
+14. `incident`.
+15. `agent-evals`, once kworkflow#76 lands.
 
 Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
 ## Later
 
 - **Open Factory Spec.** `kworkflow convert ofs` translates Warp's `factory.yaml` to and from Workflows. CEL goes in `x-kworkflow` keys, and prose conditions become TODO stubs.
-- **Scorers.** Compare models and harnesses on the same issues, through the agent-evals plan.
 - **Linear** as a tracker.
 
 ## Open questions
@@ -704,3 +855,8 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
 7. Answered. `refactor` uses one Agent with an empty workspace, and a session per repository that clones it at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
 8. Which data sources does `swat` read first, and who may see a brief that quotes customer data?
+9. May any merge class merge with no person? [Proportionate oversight](#proportionate-oversight) says a person approves every merge, and that dependency changes raise the risk floor. A `merge/auto` class for Renovate's patch and digest bumps would break both rules, and `depth/none` would drop the one agent review that every change keeps. One answer keeps a person at every merge. Another lets `merge/auto` skip the person only for a bot's diff that changes version or digest pins and nothing else, never for code an agent wrote. Then the person approves the rule in the rules file, not each update.
+10. Should `issue-to-merge`'s `ci` stage run `ci`'s `triage` and `rerun` before it sends a failure to `implement`? It saves `implement` visits on flakes, and needs a workflow-call step.
+11. How does `release` deploy: a version bump pull request in a deployment repository that a GitOps controller applies, or a call to a deploy tool? Which environments, in what order, and how long does each soak before the next?
+12. How does `incident` page a person, and who owns the incident once paged? Which actions, if any, may run later without approval?
+13. Which tasks does `agent-evals` run first: recorded eval sets, or past factory issues replayed at their base commit? What may one eval run spend, and does a regression block merging an agent change, or only report it?
