@@ -11,7 +11,7 @@ out=$(mktemp -d)
 status=0
 
 tlc() {
-  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -metadir "$out/meta" "$@"
+  java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -cleanup -metadir "$(mktemp -d "$out/meta.XXXXXX")" "$@"
 }
 
 for cfg in "$root"/*/*.cfg; do
