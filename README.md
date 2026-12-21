@@ -17,6 +17,7 @@ The project is at the design stage, and no chart exists yet. The design is in
 | `deploy-watch` | Watches a deploy's metrics. | designed |
 | `prototype` | Deploys a designer's prototype to a test environment and shares screenshots. | [issue #2](https://github.com/kworkflow-dev/software-factory/issues/2) |
 | `refactor` | Changes many repositories and merges them in order. | draft, waiting on kworkflow#76 |
+| `swat` | Works a business problem with a team of agents, to a decision a person makes. | draft |
 
 ## License
 

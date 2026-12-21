@@ -22,6 +22,7 @@ Out of scope for the first version:
 | Watching a deploy | [`deploy-watch`](#the-deploy-watch-blueprint) | designed |
 | A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
 | A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | draft, waiting on kworkflow#76 |
+| A business problem, worked by a team of agents to a decision and the work it needs | [`swat`](#the-swat-blueprint) | draft |
 | Reviewing a pull request and replying in its conversation | `pr-review` | rollout step 1 |
 | CI | `ci` | rollout step 1, stages not written |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
@@ -62,6 +63,7 @@ The factory needs the first three, and stages add more surface. We should settle
 | `ci` | A CI result on a pull request | Not written yet |
 | `prototype` | A designer's request in Slack | A deployed prototype, its screenshots and its link, shared in the thread |
 | `refactor` | A change that spans many repositories | One pull request per repository, merged in dependency order |
+| `swat` | A business problem, framed with people in Slack | A decision the business owner makes from an evidence brief, and the issues that carry it out |
 
 `pr-review` and `ci` are linear Workflows. `pr-review` starts from kworkflow's [`examples/pr-review`](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/pr-review), which reviews a pull request when it opens and doesn't yet reply in its conversation. kworkflow has no `ci` example. `issue-to-merge` comes first among the stage blueprints, and the others build on it.
 
@@ -413,6 +415,27 @@ A spike on kagent 1.1.0 in a kind cluster tested this with an in-cluster Git ser
 
 **Fan-out limits.** A `forEach` takes at most 200 items. Its item body is a list of agent, approval and `waitEvent` steps with no loop, so a pull request that fails review can't go back to its coder inside the item. Today a `forEach` stage compiles only as the one stage of its Workflow, with one step and `maxVisits: 1`, because of the stage history budget ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). So the stage graph above doesn't compile yet. Until #76 lands, the blueprint is either a linear Workflow with no rework loops, or a parent that starts a child run per repository, such as an `issue-to-merge` run. A large fan-out needs child runs anyway, to keep each repository's events out of the parent's history.
 
+## The `swat` blueprint
+
+This blueprint is a draft. A business problem, such as falling renewals in one segment or whether to enter a market, gets a team of agents that each work one angle at the same time. The run ends with a decision a person makes, not with code. The work the decision needs then runs through the other blueprints.
+
+| Stage | Does | Gate |
+|---|---|---|
+| `frame` | The coordinator works with the people in the Slack thread on the problem, the metric that shows it is solved, the constraints, the business owner, and a time box. | "Is this the problem?" |
+| `investigate` | Agents work in parallel, one per angle: the numbers from metrics and BI, the customers from support tickets and the CRM, the market from web research, and earlier decisions from documents and memory. Each returns findings with their sources. | none |
+| `synthesize` | An agent turns the findings into two to four options, each with its evidence, cost and risk, and recommends one. | none |
+| `challenge` | A red-team agent, isolated from `synthesize`, tries to break the recommendation. Missing evidence sends the run back to `investigate`, at most twice. | none |
+| `decide` | The business owner reads the brief. | "Which option?" They pick one, send the run back to `investigate` with what is missing, or drop the problem. |
+| `act` | Opens the issues the decision needs, which start `ai-dlc` or `issue-to-merge`. It publishes the brief and schedules a check of the metric after the time the decision gives it. | none |
+
+**Rules.**
+- The `investigate` agents read only. They reach data through MCP servers scoped to this blueprint, such as a warehouse or BI tool, the CRM, the support desk and web search. Customer data stays in `data`, never in an agent's instructions.
+- Every claim in the brief cites its source, so the owner can check it. `challenge` refuses a claim without one.
+- The time box is the run's deadline. At the deadline, the run goes to `decide` with what it has, and the brief says what is missing.
+- A person decides. No agent picks the option or opens the work before `decide` is answered.
+
+**What kworkflow needs.** The four `investigate` branches are a `parallel` step, which exists. The loop from `challenge` back to `investigate` needs a `parallel` stage in a graph that loops, which waits on [kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76). Until then, the loop can be dropped, and `decide` sends the run back. The check of the metric after the decision is a schedule, or a `waitEvent` with a long timeout.
+
 ## Proportionate oversight
 
 Not every change needs every stage. The factory scales its stages to each change's risk, following [SCOPE](https://michaelagreiler.com/scope/) ("Staged Change Oversight with Proportionate Escalation", Michaela Greiler, 2026). SCOPE is a candidate model. It names the dimensions and the review stages, and leaves the levels and thresholds to each team, so the values below are this factory's choices.
@@ -661,6 +684,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 7. `deploy-watch`.
 8. `ai-dlc`.
 9. `prototype`, then `refactor`.
+10. `swat`, once the data sources it reads have MCP servers.
 
 Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
@@ -679,3 +703,4 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
 7. Answered. `refactor` uses one Agent with an empty workspace, and a session per repository that clones it at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
+8. Which data sources does `swat` read first, and who may see a brief that quotes customer data?
