@@ -24,7 +24,7 @@ Out of scope for the first version:
 | A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | draft, waiting on kworkflow#76 |
 | A business problem, worked by a team of agents to a decision and the work it needs | [`swat`](#the-swat-blueprint) | draft |
 | Reviewing a pull request and replying in its conversation | [`pr-review`](#the-pr-review-blueprint) | rollout step 1 |
-| A pull request's review depth and merge class | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review), read by each blueprint's merge gate | draft |
+| A pull request's review depth and merge class | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review), read by each blueprint's merge gate | rollout step 1 |
 | A failed CI check, told flaky or real, re-run or reported | [`ci`](#the-ci-blueprint) | rollout step 1 |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
 | Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 2 |
@@ -65,7 +65,7 @@ The factory needs the first three, and stages add more surface. We should settle
 | `ai-dlc` | A conversation in Slack about something to build | An approved spec, the units of work as issues, and each unit merged through `issue-to-merge` |
 | `deploy-watch` | A release or deploy of merged work | A verdict on the change's metrics, and a revert proposal if they regressed |
 | `pr-review` | A pull request that opens, or a reply in its conversation | Depth and merge-class labels, review comments, and a reply to each question asked of the reviewer |
-| `ci` | A failed CI run on a pull request the factory didn't open, or on the default branch | A diagnosis on the pull request, one re-run of a flaky check, and an issue for each flake or broken default branch |
+| `ci` | A failed CI run on a pull request no other blueprint owns, or on the default branch | A diagnosis on the pull request, one re-run of a flaky check, and an issue for each flake or broken default branch |
 | `prototype` | A designer's request in Slack | A deployed prototype, its screenshots and its link, shared in the thread |
 | `refactor` | A change that spans many repositories | One pull request per repository, merged in dependency order |
 | `swat` | A business problem, framed with people in Slack | A decision the business owner makes from an evidence brief, and the issues that carry it out |
@@ -108,7 +108,7 @@ A Workflow that the coordinator starts lists it in `spec.allowedStarters.agents`
 | `intake` | agent, read-only | SCOPE's initial review. Reads the issue and the code it touches, and sets the [oversight record](#proportionate-oversight): risk, alignment need and the signals behind them. Returns `{actionable, risk, alignment, signals, summary}`. For a medium alignment need, posts a short plan as an issue comment. | Agent questions, under the `maintainers` policy | Not actionable: end. High alignment need: `spec`. Otherwise: `implement`. |
 | `spec` | agent | Writes `specs/<issue>/spec.md`, `plan.md` and `tasks.md` and opens a draft pull request that says "Fixes #N". Reads the plan gate's last reason on a rework. | none | `plan_approval` |
 | `plan_approval` | approval | Shows the spec and plan. | "Approve the plan for #N?" with a link. 48 h deadline. | Approved: `implement`. Rejected 3 times: `stuck`. Rejected: `spec`. |
-| `implement` | agent, `continueFrom: implement` | Writes code and tests, and pushes to the same branch and pull request on every visit. Reads the latest CI failure, review findings or merge-gate reason. Returns `{pr, headSha}`. | Tool approvals, per the tool policy | 5 visits used: `stuck`. Otherwise: `ci`. |
+| `implement` | agent, `continueFrom: implement` | Writes code and tests, and pushes to the same branch and pull request on every visit. The branch name starts with the factory's branch prefix, a blueprint value. Reads the latest CI failure, review findings or merge-gate reason. Returns `{pr, headSha}`. | Tool approvals, per the tool policy | 5 visits used: `stuck`. Otherwise: `ci`. |
 | `ci` | waitEvent | Waits for the named CI workflow's run on `headSha` to complete. | none | Success, skipped or neutral: `review`. Failure or timed out: `implement`. Cancelled, needing approval, any other conclusion, or no run within 2 h: `stuck`. |
 | `review` | agent, read-only, isolated | Reviews the diff with no access to the other agents' reasoning (see [Context](#what-each-agent-sees)). For a large issue, checks the diff against the spec and tasks. Posts findings as review comments. Returns `{verdict, findings, risk}`, and can raise the risk from what the diff touches. | none | Changes requested, and fewer than 3 visits: `implement`. Medium or high risk: `adversarial_review`. A reply without a known verdict: `stuck`. Otherwise: `approve`, with open findings shown. |
 | `adversarial_review` | agent, read-only, isolated from `review` | Tries to break the change. Medium and high risk only. Returns `{verdict, findings}`. | none | Changes: `implement`. High risk: `independent_review`. Otherwise: `approve`. |
@@ -373,7 +373,7 @@ The rules file is the sensitive-path list that sets `intake`'s risk floor (see [
 
 ## The `ci` blueprint
 
-`ci` is a linear Workflow. It starts when the named CI workflow fails on a pull request that `issue-to-merge` doesn't own, or on the default branch. It tells a flaky failure from a real one, re-runs a flaky check once, and reports what it found.
+`ci` is a linear Workflow. It starts when the named CI workflow fails on a pull request that `pr-review` owns, or on the default branch. It tells a flaky failure from a real one, re-runs a flaky check once, and reports what it found.
 
 | Step | Does | Gate |
 |---|---|---|
@@ -386,7 +386,7 @@ The rules file is the sensitive-path list that sets `intake`'s risk floor (see [
 **Rules.**
 - The re-run decides, not the agent. `triage` chooses whether to re-run, and the re-run's conclusion sets the class that `report` and `file` use.
 - One re-run per head commit. The trigger takes only `run_attempt == 1`, so a second failure starts no run. The waiting run reads it.
-- The trigger skips the factory's branch prefix. An `issue-to-merge` run's `ci` stage already sends its failures to `implement`, and two runs on one pull request would race.
+- The trigger skips every pull request another blueprint owns: the factory's branch prefix and the dependency bot's branches. The `ci` stages of `issue-to-merge` and `dependency-update` already send their failures to a coder, and two runs on one pull request would race.
 - `ci` never pushes to a branch it didn't open. A real failure on a person's pull request gets a diagnosis, not a commit.
 - An issue for a flake names the bound the test checks. A fix that widens a bound the product promises, such as a timeout in the API contract, is a product change and needs a person.
 - GitHub's `workflow_run` event lists no pull request for a fork, so `report` finds it by head commit.
@@ -519,7 +519,7 @@ For an advisory with no Renovate pull request, such as a vulnerable version that
 - Once `adapt` pushes to the update's branch, Renovate stops rebasing it. A new version then needs a new pull request, which Renovate opens after the old one closes.
 - An update that `adapt` changed has code an agent wrote, so a person approves it at `approve`, whatever its class.
 
-**What kworkflow needs.** The review path needs nothing new. The `github` profile delivers any GitHub event, so a `dependabot_alert` or `security_advisory` start needs only a trigger. Merging without an agent needs the tool step. Open question 9 decides whether `merge/auto` skips the person at `approve`.
+**What kworkflow needs.** The review path needs nothing new. The `github` profile delivers any GitHub event, so a `dependabot_alert` start needs only a trigger. Merging without an agent needs the tool step. Open question 9 decides whether `merge/auto` skips the person at `approve`.
 
 ## The `release` blueprint
 
