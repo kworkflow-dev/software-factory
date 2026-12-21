@@ -1,0 +1,79 @@
+# TLA+ models of the blueprints
+
+Each directory models one blueprint in [docs/design.md](../docs/design.md) as a TLA+ spec,
+and TLC checks the spec's rules. The environment chooses every agent reply, CI conclusion,
+gate answer, missed deadline and agent failure, so TLC tries each order of them.
+
+| Directory | Models | States TLC checks |
+|---|---|---|
+| [issue-to-merge](issue-to-merge/README.md) | The Workflow YAML, with kworkflow's stage semantics | 4,515,416 in CI, 21,507,112 without the take-over bound |
+| [ai-dlc](ai-dlc/README.md) | The stage table | 18 |
+| [deploy-watch](deploy-watch/README.md) | The stage table | 24 |
+| [prototype](prototype/README.md) | The stage table | 16 |
+| [refactor](refactor/README.md) | The stage table, for three repositories | 118 |
+| [swat](swat/README.md) | The stage table and its rules | 44 |
+
+Each directory holds:
+- `<Spec>.tla`, the model and its rules.
+- `<Spec>.cfg`, the rules that hold. TLC must pass it.
+- `breaks.txt`, the rules the design breaks today, one `INVARIANT` or `PROPERTY` per line.
+  TLC must still find a counterexample for each. When a design change fixes one, the check
+  fails until you move the rule into `<Spec>.cfg`.
+- `view.mjs`, the labels for the chart.
+- `README.md`, the chart and the shortest path to each broken rule.
+
+Only `issue-to-merge` models a Workflow. The other five model their stage tables, so a gate
+there holds only because the table puts it before the action. Where a table gives an
+outcome no next stage, the model goes to `unspecified`, and `EveryOutcomeHasANextStage`
+breaks. Where a table has a loop with no cap, `Terminates` breaks with a run that loops for
+ever.
+
+## Run TLC
+
+You need Java 11 or later and `tla2tools.jar` v1.7.4, which CI downloads with its SHA-256:
+
+```sh
+curl -fsSLo tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar" | shasum -a 256 -c -
+```
+
+Check every spec as CI does, from the repository root:
+
+```sh
+sh tla/check.sh tla2tools.jar
+```
+
+Check one config:
+
+```sh
+cd tla/swat
+java -XX:+UseParallelGC -cp ../../tla2tools.jar tlc2.TLC -workers auto -config Swat.cfg Swat.tla
+```
+
+To see one broken rule's counterexample, write a config with the `CONSTANTS` and
+`SPECIFICATION` lines of `<Spec>.cfg` and that rule's line from `breaks.txt`, and run TLC on it.
+Leave out `VIEW` and `CONSTRAINT`. `check.sh` builds these configs the same way.
+
+## Keep the issue-to-merge model in step with the design
+
+`IssueToMerge.tla` holds the Workflow's `next` lists in `Transitions` and its stage settings in
+`Settings`, copied from the YAML. `check-drift.rb` reads the Workflow block in
+`docs/design.md` and fails when either differs:
+
+```sh
+ruby tla/check-drift.rb           # compare
+ruby tla/check-drift.rb --print   # the TLA+ text the YAML implies
+ruby tla/check-drift.rb --mermaid # the stage graph, as Mermaid
+```
+
+The spec's `Eval` gives each `when` its meaning. A `when` that `Eval` doesn't know stops TLC
+with an error, so a changed condition needs a change to `Eval` too.
+
+## Draw the charts
+
+The charts come from the `pstack:statechart` skill. Its command takes the spec, a config with
+every rule from `<Spec>.cfg` and `breaks.txt`, and the view:
+
+```sh
+statechart tla/swat/Swat.tla --config chart.cfg --view tla/swat/view.mjs --out /tmp/swat-chart
+```
