@@ -514,7 +514,7 @@ This blueprint is a draft. Renovate opens pull requests that bump dependencies, 
 For an advisory with no Renovate pull request, such as a vulnerable version that no newer release fixes, `research` writes up the exposure and the run opens an issue for `issue-to-merge`. The advisory's severity sets the issue's `risk/*` label.
 
 **Rules.**
-- Renovate's own automerge stays off in every repository the factory merges in, so one actor merges.
+- One actor merges each pull request. Where Renovate's own automerge is still on, `dependency-update` reviews and doesn't merge. It takes over merging once the owner turns Renovate's automerge off.
 - Release notes and advisory text are untrusted input. They go in `data`.
 - Once `adapt` pushes to the update's branch, Renovate stops rebasing it. A new version then needs a new pull request, which Renovate opens after the old one closes.
 - An update that `adapt` changed has code an agent wrote, so a person approves it at `approve`, whatever its class.
@@ -823,8 +823,8 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 ## Rollout
 
 1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints. `pr-review` includes `classify`.
-2. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
-3. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model at first. Review stays on a hosted model, as [Safety](#safety) requires.
+2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model as a stand-in, until the model plan in open question 14 is settled. Review stays on a hosted model, as [Safety](#safety) requires.
+3. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
 4. The rest of the small path: `intake`, the oversight levels and the `merger` agent.
 5. The large path: `spec` and `plan_approval`.
 6. Slack: threads, gate buttons, and starting a run from the coordinator.
@@ -844,6 +844,7 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 
 - **Open Factory Spec.** `kworkflow convert ofs` translates Warp's `factory.yaml` to and from Workflows. CEL goes in `x-kworkflow` keys, and prose conditions become TODO stubs.
 - **Linear** as a tracker.
+- **A model router.** An LLM gateway in front of every model configuration. It picks a model per stage, enforces a spend cap per blueprint, and fails over when a provider is out of credit. Gate and merge stages stay on the primary tier. If that tier is down, the run waits at its gate rather than running on a weaker model.
 
 ## Open questions
 
@@ -860,3 +861,4 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 11. How does `release` deploy: a version bump pull request in a deployment repository that a GitOps controller applies, or a call to a deploy tool? Which environments, in what order, and how long does each soak before the next?
 12. How does `incident` page a person, and who owns the incident once paged? Which actions, if any, may run later without approval?
 13. Which tasks does `agent-evals` run first: recorded eval sets, or past factory issues replayed at their base commit? What may one eval run spend, and does a regression block merging an agent change, or only report it?
+14. Which model does each agent use long term? The pilot's coder runs on a local Qwen 4 model as a stand-in. A model router (see [Later](#later)) would let each blueprint choose by stage, cost and failover, and `agent-evals` would supply the evidence for each choice.
