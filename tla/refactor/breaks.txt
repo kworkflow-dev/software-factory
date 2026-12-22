@@ -1,3 +1,0 @@
-INVARIANT MergesRespectDependencies
-INVARIANT EveryOutcomeHasANextStage
-PROPERTY Terminates

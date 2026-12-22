@@ -12,11 +12,13 @@ const words = {
   PlanApproved: "a person approves the plan",
   PlanRejected: "a person rejects the plan",
   PullRequestsOpen: "the pull requests open",
-  CrossCheckPasses: "the cross-check passes and proposes an order",
+  CrossCheckPasses: "the cross-check passes and the plan's order is sorted",
   CrossCheckFails: "the cross-check fails",
   OrderApproved: "a person approves the order",
   OrderRejected: "a person rejects the order",
   MergeNext: "the next pull request in the order merges",
   MergeFails: "a merge fails",
 };
-export const step = (action) => words[action] ?? null;
+const capped = ["PlanApproved", "PlanRejected", "CrossCheckFails", "OrderRejected"];
+export const step = (action, from, to) =>
+  words[action] && to.pc === "end" && capped.includes(action) ? `${words[action]} [at the cap]` : words[action] ?? null;

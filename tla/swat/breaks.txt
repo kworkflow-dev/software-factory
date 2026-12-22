@@ -1,2 +1,0 @@
-INVARIANT EveryOutcomeHasANextStage
-PROPERTY Terminates

@@ -13,4 +13,7 @@ const words = {
   OwnerDrops: "the owner drops the problem",
   OpensIssues: "the issues open",
 };
-export const step = (action) => words[action] ?? null;
+const capped = ["NotTheProblem"];
+export const step = (action, from, to) =>
+  action === "MissingEvidence" && to.pc === "decide" ? `${words[action]} [after two loops]` :
+  words[action] && to.pc === "end" && capped.includes(action) ? `${words[action]} [at the cap]` : words[action] ?? null;

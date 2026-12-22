@@ -14,4 +14,5 @@ const words = {
   StillInUse: "the owner says it is still in use",
   NoLongerUsed: "the owner removes it",
 };
-export const step = (action) => words[action] ?? null;
+export const step = (action, from, to) =>
+  action === "NeverHealthy" && to.pc === "share" ? `${words[action]} [at the cap]` : words[action] ?? null;

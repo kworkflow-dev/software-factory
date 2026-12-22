@@ -1,6 +1,7 @@
 export const title = "ai-dlc";
 export const state = (v) => v.pc;
 const words = {
+  ThreadExpires: "14 days pass with no ready intent",
   ThreadTurn: "someone replies in the thread",
   IntentReady: "someone says the intent is ready",
   IntentApproved: "a person approves the intent",
@@ -12,4 +13,6 @@ const words = {
   IntentMet: "a person says the intent is met",
   IntentNotMet: "a person says units are missing",
 };
-export const step = (action) => words[action] ?? null;
+const capped = ["IntentRejected", "UnitsRejected", "IntentNotMet"];
+export const step = (action, from, to) =>
+  words[action] && to.pc === "end" && capped.includes(action) ? `${words[action]} [at the cap]` : words[action] ?? null;
