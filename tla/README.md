@@ -6,12 +6,12 @@ gate answer, missed deadline and agent failure, so TLC tries each order of them.
 
 | Directory | Models | States TLC checks |
 |---|---|---|
-| [issue-to-merge](issue-to-merge/README.md) | The Workflow YAML, with kworkflow's stage semantics | 7,015,860 |
-| [ai-dlc](ai-dlc/README.md) | The stage table | 18 |
-| [deploy-watch](deploy-watch/README.md) | The stage table | 24 |
-| [prototype](prototype/README.md) | The stage table | 16 |
-| [refactor](refactor/README.md) | The stage table, for three repositories | 118 |
-| [swat](swat/README.md) | The stage table and its rules | 44 |
+| [issue-to-merge](issue-to-merge/README.md) | The Workflow YAML, with kworkflow's stage semantics | 13,049,963 |
+| [ai-dlc](ai-dlc/README.md) | The stage table | 324 |
+| [deploy-watch](deploy-watch/README.md) | The stage table | 36 |
+| [prototype](prototype/README.md) | The stage table | 27 |
+| [refactor](refactor/README.md) | The stage table, for three repositories | 124 |
+| [swat](swat/README.md) | The stage table and its rules | 354 |
 
 Each directory holds:
 - `<Spec>.tla`, the model and its rules.
@@ -26,10 +26,9 @@ Each directory holds:
 Only `issue-to-merge` models a Workflow, and only its spec has a drift check against the
 design. The other five model their stage tables, so a gate there holds only because the
 table puts it before the action, and nothing fails when the table changes and the spec
-doesn't. Where a table gives an
-outcome no next stage, the model goes to `unspecified`, and `EveryOutcomeHasANextStage`
-breaks. Where a table has a loop with no cap, `Terminates` breaks with a run that loops for
-ever.
+doesn't. A table outcome with no next stage would go to `unspecified` and break
+`EveryOutcomeHasANextStage`, and a loop with no cap would break `Terminates`. Every table now
+names both, so these rules hold, except that prototype's `retire` stays open on purpose.
 
 ## Run TLC
 

@@ -1,7 +1,1 @@
-INVARIANT HighRiskGetsBothReviews
-INVARIANT MediumRiskGetsAdversary
 INVARIANT SeparationOfDuties
-INVARIANT MergeOnCheckedHead
-INVARIANT CiWaitsOnPrHead
-INVARIANT NoVisitCapFailure
-INVARIANT NoExpressionError

@@ -5,7 +5,8 @@ const words = {
   SpecWritten: "the planner writes the spec",
   PlanAnswered: "a maintainer answers the plan gate",
   ImplementPushes: "the coder pushes a commit",
-  ImplementSkipped: "the sixth visit skips the coder",
+  ImplementSkipped: "a visit past the fifth skips the coder",
+  PrHeadReplies: "the run reads the pull request's head",
   CiHasNoHead: "the wait can't name a commit",
   CiConcludes: "CI concludes",
   CiTimesOut: "no CI run within 2 h",
@@ -13,9 +14,10 @@ const words = {
   AdversaryReplies: "the adversary replies",
   IndependentReviewAnswered: "a reviewer answers",
   MergeGateAnswered: "a maintainer answers the merge gate",
-  Merged: "the merger merges",
+  MergerReplies: "the merger replies",
   StuckAnswered: "a maintainer answers the stuck gate",
   HandoffAnswered: "the person who took over answers",
+  PersonPushes: "a person pushes during the merge gate",
   AgentFails: "an agent call fails",
 };
 export const step = (action) => words[action] ?? null;
