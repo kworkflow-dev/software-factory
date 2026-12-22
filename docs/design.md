@@ -909,8 +909,8 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 ## Open questions
 
 1. Answered. kagent 1.1 accepts a new message on a finished task's context, and kworkflow's `continueFrom` relies on it (kworkflow#84).
-2. Can an agent's output be checked against a schema, so CEL can rely on `verdict`, `risk` and `alignment`? Until then, a missing field makes the transition's condition fail, which fails the run.
-3. Should the merge gate ask again when the head commit changes after approval? Until it does, branch protection that dismisses stale reviews covers it.
+2. Can an agent's output be checked against a schema, so CEL can rely on `verdict`, `risk` and `alignment`? Until then, each transition tests a field with `has()` first, and a reply without it goes to `stuck`.
+3. Should the merge gate ask again when the head commit changes after approval? Today `issue-to-merge`'s `merge` passes the approved commit to GitHub, so a push after approval sends the run to `stuck` instead.
 4. Where do proof artifacts live for public repositories: signed URLs, or an authenticated viewer?
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
