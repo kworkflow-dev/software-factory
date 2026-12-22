@@ -105,28 +105,35 @@ A Workflow that the coordinator starts lists it in `spec.allowedStarters.agents`
 
 | Stage | Kind | Does | Gate a person answers | Next |
 |---|---|---|---|---|
-| `intake` | agent, read-only | SCOPE's initial review. Reads the issue and the code it touches, and sets the [oversight record](#proportionate-oversight): risk, alignment need and the signals behind them. Returns `{actionable, risk, alignment, signals, summary}`. For a medium alignment need, posts a short plan as an issue comment. | Agent questions, under the `maintainers` policy | Not actionable: end. High alignment need: `spec`. Otherwise: `implement`. |
+| `intake` | agent, read-only | SCOPE's initial review. Reads the issue and the code it touches, and sets the [oversight record](#proportionate-oversight): risk, alignment need and the signals behind them. Returns `{actionable, risk, alignment, signals, summary}`. For a medium alignment need, posts a short plan as an issue comment. | Agent questions, under the `maintainers` policy | A reply without `actionable`, `risk` or `alignment`: `stuck`. Not actionable: end. High alignment need: `spec`. Otherwise: `implement`. |
 | `spec` | agent | Writes `specs/<issue>/spec.md`, `plan.md` and `tasks.md` and opens a draft pull request that says "Fixes #N". Reads the plan gate's last reason on a rework. | none | `plan_approval` |
-| `plan_approval` | approval | Shows the spec and plan. | "Approve the plan for #N?" with a link. 48 h deadline. | Approved: `implement`. Rejected 3 times: `stuck`. Rejected: `spec`. |
-| `implement` | agent, `continueFrom: implement` | Writes code and tests, and pushes to the same branch and pull request on every visit. The branch name starts with the factory's branch prefix, a blueprint value. Reads the latest CI failure, review findings or merge-gate reason. Returns `{pr, headSha}`. | Tool approvals, per the tool policy | 5 visits used: `stuck`. Otherwise: `ci`. |
-| `ci` | waitEvent | Waits for the named CI workflow's run on `headSha` to complete. | none | Success, skipped or neutral: `review`. Failure or timed out: `implement`. Cancelled, needing approval, any other conclusion, or no run within 2 h: `stuck`. |
-| `review` | agent, read-only, isolated | Reviews the diff with no access to the other agents' reasoning (see [Context](#what-each-agent-sees)). For a large issue, checks the diff against the spec and tasks. Posts findings as review comments. Returns `{verdict, findings, risk}`, and can raise the risk from what the diff touches. | none | Changes requested, and fewer than 3 visits: `implement`. Medium or high risk: `adversarial_review`. A reply without a known verdict: `stuck`. Otherwise: `approve`, with open findings shown. |
-| `adversarial_review` | agent, read-only, isolated from `review` | Tries to break the change. Medium and high risk only. Returns `{verdict, findings}`. | none | Changes: `implement`. High risk: `independent_review`. Otherwise: `approve`. |
+| `plan_approval` | approval | Shows the spec and plan. | "Approve the plan for #N?" with a link. 72 h deadline. | Approved: `implement`. Rejected 3 times: `stuck`. Rejected: `spec`. |
+| `implement` | agent, `continueFrom: implement` | Writes code and tests, and pushes to the same branch and pull request on every visit. The trigger sets `input.branch` to the factory's branch prefix, a blueprint value, followed by the issue number. Reads the latest CI failure, review findings or merge-gate reason. | Tool approvals, per the tool policy | 5 visits used: `stuck`. Otherwise: `pr_head`. |
+| `pr_head` | agent, read-only | Finds the open pull request from `input.branch` and returns `{pr, headSha}`, the head commit GitHub has now. Later a tool step. | none | A reply without `pr` or `headSha`: `stuck`. Otherwise: `ci`. |
+| `ci` | waitEvent | Waits for the named CI workflow's run on the `headSha` that `pr_head` returned to complete. | none | Success, skipped or neutral: `review`. Failure or timed out: `implement`. Cancelled, needing approval, any other conclusion, or no run within 2 h: `stuck`. |
+| `review` | agent, read-only, isolated | Reviews the diff with no access to the other agents' reasoning (see [Context](#what-each-agent-sees)). For a large issue, checks the diff against the spec and tasks. Posts findings as review comments. Returns `{verdict, findings, risk}`, and can raise the risk from what the diff touches but not lower it (see [Choosing the path](#choosing-the-path)). | none | A reply without a known verdict and risk: `stuck`. Changes requested, and fewer than 3 visits: `implement`. Medium or high risk: `adversarial_review`. `needs_human`: `independent_review`. Otherwise: `approve`, with open findings shown. |
+| `adversarial_review` | agent, read-only, isolated from `review` | Tries to break the change. Medium and high risk only. Returns `{verdict, findings}`. | none | A reply without a known verdict: `stuck`. Changes: `implement`. High risk, or `needs_human` from either review: `independent_review`. Otherwise: `approve`. |
 | `independent_review` | approval, `reviewers` policy | SCOPE's independent review: a person other than the merge approver challenges the change. Runs on high risk, when a review agent returns `needs_human`, or when the issue has a `needs-human-review` label. | "Independent review of PR #M", with the reason it was asked for | Approved: `approve`. Rejected: `implement`. |
-| `approve` | approval | Shows CI, the review verdict, open findings and the diff link. | "Merge PR #M for #N?" 72 h deadline. A missed deadline counts as a rejection. | Approved: `merge`. Rejected: `implement`. |
-| `merge` | agent with a write token, later a tool step | Merges. "Fixes #N" closes the issue. | Behind `approve` | end |
-| `stuck` | approval | Explains which cap was hit. | "#N is stuck after K tries. Take over or abandon?" | Take over: `handoff`. Abandon: end. |
-| `handoff` | approval | Opens a workspace for the person (see [Taking over](#taking-over-from-an-agent)). | "Done? Resume the run or end it." | Resume: `ci`. End: end. |
+| `approve` | approval | Shows CI, the review verdict, open findings and the diff link. | "Merge PR #M at commit C for #N?" 72 h deadline. A missed deadline counts as a rejection. | Approved: `merge`. Rejected: `implement`. |
+| `merge` | agent with a write token, later a tool step | Passes the commit `approve` showed to GitHub's merge API, which refuses the merge if the head has moved since. "Fixes #N" closes the issue. | Behind `approve` | Merged: end. Otherwise: `stuck`. |
+| `stuck` | approval, `takeover` policy | Explains what sent the run here. | "#N is stuck after K tries. Take over or abandon?" 7-day deadline. A missed deadline fails the run. | Take over, at most twice in a run: `handoff`. Abandon, or a third take-over: end. |
+| `handoff` | approval, `takeover` policy | Opens a workspace for the person (see [Taking over](#taking-over-from-an-agent)). | "Done? Resume the run or end it." 7-day deadline. A missed deadline fails the run. | Resume: `pr_head`, or `implement` if the coder hasn't run yet. End: end. |
 
-The fast path, for low risk and a low alignment need, is `intake`, `implement`, `ci`, `review`, `approve`, `merge`. A high alignment need adds `spec` and `plan_approval`. Medium risk adds `adversarial_review`, and high risk adds `independent_review` too. A person answers one gate on the fast path and at most three on the longest one, plus `stuck` when a cap is hit.
+The fast path, for low risk and a low alignment need, is `intake`, `implement`, `pr_head`, `ci`, `review`, `approve`, `merge`. A high alignment need adds `spec` and `plan_approval`. Medium risk adds `adversarial_review`, and high risk adds `independent_review` too. A person answers one gate on the fast path and at most three on the longest one, plus `stuck` when a cap is hit.
 
 ### Choosing the path
 
 The run's oversight level decides which optional stages run (see [Proportionate oversight](#proportionate-oversight)). A high alignment need adds `spec` and `plan_approval`. A higher change risk adds an adversarial review and an independent human review before `approve`. A transition reads labels and enum fields only, never free text.
 
+`review` checks the risk before `needs_human`, so at medium or high risk the run always passes `adversarial_review`. A `needs_human` verdict from `review`, or the `needs-human-review` label, then sends it on to `independent_review` from there.
+
+The risk never falls without a person. A stage keeps only its latest output, so `review` carries the highest risk so far. Its `riskFloor` is intake's risk on the first visit and the last review's risk after that, and the reviewer must return at least that. A reply without a risk raises the next floor to high. This relies on the reviewer following its message, the same way the run relies on it to judge the risk at all.
+
+A transition that reads an agent's field tests it with `has()`, or comes after a transition that sent a reply without that field to `stuck`. Reading a missing key fails the run, so a reply in the wrong shape reaches a person instead.
+
 ### Loops and caps
 
-Every loop passes through `implement`, so `implement` holds the cap. In a stage's own expressions, `visits` counts the current visit. `implement` works on its first five visits. On the sixth, its `if` skips the work, so no unchecked commit is pushed, and its `next` sends the run to `stuck`. `maxVisits` is 6, a hard limit that only a mistake in the graph can reach. kworkflow's [review-loop example](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/review-loop) uses the same pattern, and its end-to-end test covers it.
+Every loop passes through `implement`, so `implement` holds the cap. In a stage's own expressions, `visits` counts the current visit. `implement` works on its first five visits. On the sixth, its `if` skips the work, so no unchecked commit is pushed, and its `next` sends the run to `stuck`. A person can take a stuck run over at most twice, and each resume can bring the run back to `implement` once more, which skips the coder and goes to `stuck` again. So `maxVisits` is 8, a hard limit that only a mistake in the graph can reach. kworkflow's [review-loop example](https://github.com/kworkflow-dev/kworkflow/tree/main/examples/review-loop) uses the same pattern, and its end-to-end test covers it.
 
 ### The Workflow
 
@@ -145,6 +152,11 @@ spec:
     reviewers:
       groups: [reviewers]
       deadline: 72h
+    # A take-over nobody answers fails the run, so silence never ends it as abandoned.
+    takeover:
+      groups: [maintainers]
+      deadline: 168h
+      onDeadline: fail
   start: intake
   stages:
     intake:
@@ -158,6 +170,11 @@ spec:
           issue: ${{ input.issue }}
         policy: maintainers
       next:
+        # A reply without the fields the graph reads goes to a person.
+        - when: >-
+            !(has(steps.intake.output.data.actionable) && has(steps.intake.output.data.alignment) &&
+              has(steps.intake.output.data.risk))
+          to: stuck
         - when: "!steps.intake.output.data.actionable"
           to: end
         # A person's alignment/* label wins over the agent's assessment.
@@ -171,7 +188,7 @@ spec:
         agentRef:
           name: planner
         continueFrom: spec
-        message: Write the spec, plan and tasks for ${{ input.issue.url }}.
+        message: Write the spec, plan and tasks for ${{ input.issue.url }} on branch ${{ input.branch }}.
       next:
         - to: plan_approval
     plan_approval:
@@ -190,13 +207,23 @@ spec:
         agentRef:
           name: coder
         continueFrom: implement
-        message: >-
-          Implement ${{ input.issue.url }}. Reply with JSON {pr, headSha}, where headSha is the
-          full 40-character SHA of the commit you pushed.
+        message: Implement ${{ input.issue.url }}, and push to branch ${{ input.branch }}.
       if: steps.implement.visits <= 5
-      maxVisits: 6
+      maxVisits: 8
       next:
         - when: steps.implement.visits > 5
+          to: stuck
+        - to: pr_head
+    # Reads the head from GitHub, so ci waits on the commit that is there, whoever pushed it.
+    pr_head:
+      agent:
+        agentRef:
+          name: triager
+        message: >-
+          Find the open pull request from branch ${{ input.branch }}. Reply with JSON
+          {pr, headSha}, where headSha is the full 40-character SHA of its head commit.
+      next:
+        - when: "!(has(steps.pr_head.output.data.pr) && has(steps.pr_head.output.data.headSha))"
           to: stuck
         - to: ci
     ci:
@@ -206,7 +233,7 @@ spec:
           name: github
         correlation:
           key: workflowRun
-          value: ${{ input.repo + '@' + steps.implement.output.data.headSha }}
+          value: ${{ input.repo + '@' + steps.pr_head.output.data.headSha }}
         # One named CI workflow, and only finished runs. GitHub also sends requested and
         # in_progress events, and other workflows complete on the same commit.
         filter: >-
@@ -227,51 +254,65 @@ spec:
         agentRef:
           name: reviewer
         message: >-
-          Review pull request ${{ steps.implement.output.data.pr }}. Reply with JSON
-          {verdict, findings, risk}. verdict is approve, changes or needs_human; risk is your own assessment from the diff.
+          Review pull request ${{ steps.pr_head.output.data.pr }}. Reply with JSON
+          {verdict, findings, risk}. verdict is approve, changes or needs_human. risk is your own
+          assessment from the diff, and at least riskFloor.
         data:
           acceptanceCriteria: ${{ input.issue.acceptanceCriteria }}
+          # The highest risk so far: intake's on the first visit, then the last review's.
+          riskFloor: >-
+            ${{ steps.review.visits == 1 ?
+                (has(steps.intake.output.data.risk) ? steps.intake.output.data.risk : 'high') :
+                (has(steps.review.output.data.risk) ? steps.review.output.data.risk : 'high') }}
       next:
+        # A reply without a verdict and a risk the graph knows goes to a person, never on to approve.
+        - when: >-
+            !(has(steps.review.output.data.verdict) &&
+              steps.review.output.data.verdict in ['approve', 'changes', 'needs_human'] &&
+              has(steps.review.output.data.risk) &&
+              steps.review.output.data.risk in ['low', 'medium', 'high'])
+          to: stuck
         - when: steps.review.output.data.verdict == 'changes' && steps.review.visits < 3
           to: implement
+        # Medium or high risk, from a risk/* label, or from intake or review if there is no label.
+        # It comes before needs_human, so a person's review never replaces the adversary's.
+        - when: >-
+            input.risk in ['medium', 'high'] ||
+            (input.risk == '' &&
+             ((has(steps.intake.output.data.risk) && steps.intake.output.data.risk in ['medium', 'high']) ||
+              steps.review.output.data.risk in ['medium', 'high']))
+          to: adversarial_review
         # The reviewer, or a needs-human label, can ask for a person at any risk level.
         - when: steps.review.output.data.verdict == 'needs_human' || input.needsHuman
           to: independent_review
-        # A reply without a verdict the graph knows goes to a person, never on to approve.
-        - when: "!(has(steps.review.output.data.verdict) && steps.review.output.data.verdict in ['approve', 'changes'])"
-          to: stuck
-        # Medium or high risk, from a risk/* label, or from intake or review if there is no label.
-        - when: >-
-            input.risk in ['medium', 'high'] ||
-            (input.risk == '' && (steps.intake.output.data.risk in ['medium', 'high'] ||
-                                  steps.review.output.data.risk in ['medium', 'high']))
-          to: adversarial_review
         - to: approve
     adversarial_review:
       agent:
         agentRef:
           name: adversary
-        message: Try to break pull request ${{ steps.implement.output.data.pr }}. Reply with JSON {verdict, findings}, where verdict is approve, changes or needs_human.
+        message: Try to break pull request ${{ steps.pr_head.output.data.pr }}. Reply with JSON {verdict, findings}, where verdict is approve, changes or needs_human.
         data:
           acceptanceCriteria: ${{ input.issue.acceptanceCriteria }}
       next:
-        - when: steps.adversarial_review.output.data.verdict == 'changes'
-          to: implement
         - when: >-
             !(has(steps.adversarial_review.output.data.verdict) &&
               steps.adversarial_review.output.data.verdict in ['approve', 'changes', 'needs_human'])
           to: stuck
+        - when: steps.adversarial_review.output.data.verdict == 'changes'
+          to: implement
         - when: >-
             steps.adversarial_review.output.data.verdict == 'needs_human' ||
+            steps.review.output.data.verdict == 'needs_human' || input.needsHuman ||
             input.risk == 'high' ||
-            (input.risk == '' && (steps.intake.output.data.risk == 'high' ||
-                                  steps.review.output.data.risk == 'high'))
+            (input.risk == '' &&
+             ((has(steps.intake.output.data.risk) && steps.intake.output.data.risk == 'high') ||
+              steps.review.output.data.risk == 'high'))
           to: independent_review
         - to: approve
     independent_review:
       approval:
         policy: reviewers
-        title: Independent review of ${{ steps.implement.output.data.pr }}
+        title: Independent review of ${{ steps.pr_head.output.data.pr }}
         onReject: continue
       next:
         - when: steps.independent_review.output.approved
@@ -280,7 +321,7 @@ spec:
     approve:
       approval:
         policy: maintainers
-        title: Merge ${{ steps.implement.output.data.pr }}?
+        title: Merge ${{ steps.pr_head.output.data.pr }} at ${{ steps.pr_head.output.data.headSha }}?
         onReject: continue
       next:
         - when: steps.approve.output.approved
@@ -290,26 +331,34 @@ spec:
       agent:
         agentRef:
           name: merger
-        message: Merge ${{ steps.implement.output.data.pr }}.
+        message: >-
+          Merge ${{ steps.pr_head.output.data.pr }} only if its head is still
+          ${{ steps.pr_head.output.data.headSha }}. Reply with JSON {merged}.
       next:
-        - to: end
+        - when: has(steps.merge.output.data.merged) && steps.merge.output.data.merged == true
+          to: end
+        - to: stuck
     stuck:
       approval:
-        policy: maintainers
+        policy: takeover
         title: ${{ input.issue.url }} is stuck. Take it over?
         onReject: continue
       next:
-        - when: steps.stuck.output.approved
+        # Two take-overs at most, so a run that keeps getting stuck ends.
+        - when: steps.stuck.output.approved && steps.handoff.visits < 2
           to: handoff
         - to: end
     handoff:
       approval:
-        policy: maintainers
+        policy: takeover
         title: Resume ${{ input.issue.url }} after your changes?
         onReject: continue
       next:
+        # Before implement has run, the person finished triage or the plan, and the coder starts.
+        - when: steps.handoff.output.approved && steps.implement.visits == 0
+          to: implement
         - when: steps.handoff.output.approved
-          to: ci
+          to: pr_head
         - to: end
 ```
 
@@ -324,11 +373,15 @@ Each agent stage reads what sent the run back, through its `data`:
 - `implement` gets the CI event's failing checks, `review`'s findings, and the merge gate's `reason` (`steps.approve.output.reason`);
 - `spec` gets the plan gate's `reason`.
 
+A stage that hasn't run has an empty output, so each of these reads tests the key with `has()` first. On `implement`'s first visit, `approve` hasn't run.
+
 `continueFrom` keeps the agent's conversation, so a revision builds on its earlier turns instead of starting over.
 
 ### Separation of duties
 
 With one maintainer, the gates use `separationOfDuties: none`.
+
+The independent reviewer and the merge approver must be different people. A policy can exclude the run's initiator, but not the person who answered an earlier gate, so today a person in both groups can answer both gates. [kworkflow#125](https://github.com/kworkflow-dev/kworkflow/issues/125) asks for a policy that excludes an earlier step's responder. Until then, the `reviewers` and `maintainers` groups have no member in common.
 
 With more, a Workflow can't yet have both `excludeInitiator` and starts from the coordinator:
 - **Trigger starts.** The merge gate can use `excludeInitiator`. Then the trigger must start on an event whose sender is the issue's author, such as `issues.opened`, and not on a maintainer adding a label.
@@ -606,7 +659,7 @@ The result is the run's **oversight record**: the two levels, the signals behind
 
 Every change keeps CI, one agent review and the human merge gate. SCOPE is explicit that an agent review "cannot provide accountability", so a person always approves the merge. The merge gate plays SCOPE's developer review: the approver takes responsibility for the change.
 
-Low risk, low alignment is the fast path: `intake`, `implement`, `ci`, `review`, `approve`, `merge`.
+Low risk, low alignment is the fast path: `intake`, `implement`, `pr_head`, `ci`, `review`, `approve`, `merge`.
 
 **Asking for a person at any level.** Risk is one signal for a human review. Others can trigger it whatever the risk level:
 - a review agent returns `needs_human`, because it can't judge something, such as a security trade-off, a product decision, or code it doesn't understand;
@@ -666,7 +719,9 @@ When a run is stuck, or a person wants to finish the work themselves, the `hando
 - a development environment on the pull request's branch, built from the same devcontainer image the coding agent runs in, so the tools and versions match. Coder workspaces and GitHub Codespaces both build from a devcontainer;
 - the spec, the plan and a link to the agent's conversation, so the person sees what was tried.
 
-The person pushes to the branch and answers the `handoff` gate. Resuming sends the run back to `ci`, and the run continues from there with the person's commits.
+The person pushes to the branch and answers the `handoff` gate. Resuming sends the run to `pr_head`, which reads the person's head commit, and then to `ci`. If the coder never ran, because the person took over triage or the plan, resuming sends the run to `implement` instead.
+
+`stuck` and `handoff` use the `takeover` policy, whose 7-day deadline fails the run when nobody answers. A failed run shows in the run list and the factory's alerts, while an end looks like a person abandoned the work.
 
 A lighter option is to keep talking to the same agent session in the kagent UI, which uses the same conversation as `continueFrom`.
 
