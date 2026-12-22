@@ -54,7 +54,8 @@ reaches `end` or fails with `AgentFailed` or `DeadlineMissed`.
 `IssueToMerge.cfg` checks the rules that hold on 13,049,963 states. On a 10-core laptop that
 other work shared, TLC took 5 minutes alone and 10 minutes 43 seconds inside `check.sh`. It leaves out the variables these rules don't read, which never change a step, and
 it stops exploring after the first take-over so CI stays under its timeout. TLC checks the
-rules in the states that the second take-over reaches, but not the steps after it.
+rules in the states that the second take-over reaches, but not the steps after it. Without
+that bound, all eleven rules hold on 63,098,483 states, in 30 minutes 11 seconds on 10 cores.
 
 ## Shortest path to the broken rule
 
