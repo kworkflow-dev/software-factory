@@ -11,13 +11,17 @@ The project is at the design stage, and no chart exists yet. The design is in
 | Blueprint | Does | Status |
 |---|---|---|
 | `issue-to-merge` | Takes an issue to a merged pull request. A first cut is the pilot. | designed, pilot next |
-| `pr-review` | Reviews a pull request and replies in its conversation. | rollout step 1 |
-| `ci` | Handles CI on a pull request. | rollout step 1, stages not written |
+| `pr-review` | Classifies a pull request's review depth and merge class, reviews it, and replies in its conversation. | rollout step 1 |
+| `ci` | Tells a flaky CI failure from a real one, re-runs a flaky check once, and reports. | rollout step 1 |
 | `ai-dlc` | Turns a Slack conversation into units of work. | designed |
 | `deploy-watch` | Watches a deploy's metrics. | designed |
 | `prototype` | Deploys a designer's prototype to a test environment and shares screenshots. | [issue #2](https://github.com/kworkflow-dev/software-factory/issues/2) |
 | `refactor` | Changes many repositories and merges them in order. | draft, waiting on kworkflow#76 |
 | `swat` | Works a business problem with a team of agents, to a decision a person makes. | draft |
+| `dependency-update` | Reviews and merges Renovate updates, and turns security advisories into issues. | draft, review path at rollout step 2 |
+| `release` | Cuts a release with release-please and rolls it out, watched by `deploy-watch`. | draft |
+| `incident` | Investigates a firing alert, mitigates it with approval, and files the follow-up. | draft |
+| `agent-evals` | Scores model configurations on the same tasks. | draft |
 
 ## License
 
