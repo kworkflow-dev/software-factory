@@ -51,9 +51,10 @@ because TLC can't check liveness with `VIEW`. No stage stays put, visits never g
 stays at or below its `maxVisits`, and only `pr_head` sets the head the run knows, so every run
 reaches `end` or fails with `AgentFailed` or `DeadlineMissed`.
 
-`IssueToMerge.cfg` checks the rules that hold on 13,049,963 states, in 4 minutes 59 seconds on
-10 cores. It leaves out the variables these rules don't read, which never change a step, and
-it stops exploring after the first take-over so CI stays under its timeout.
+`IssueToMerge.cfg` checks the rules that hold on 13,049,963 states. On a 10-core laptop that
+other work shared, TLC took 5 minutes alone and 10 minutes 43 seconds inside `check.sh`. It leaves out the variables these rules don't read, which never change a step, and
+it stops exploring after the first take-over so CI stays under its timeout. TLC checks the
+rules in the states that the second take-over reaches, but not the steps after it.
 
 ## Shortest path to the broken rule
 
@@ -89,6 +90,7 @@ The earlier Workflow broke seven of these rules. The design now:
 - A `risk/low` label, which routes every run the way no label and low risks do, and an
   `alignment/low` label for the same reason.
 - Messages and `data` templates, other than `riskFloor` and `ci`'s correlation.
+- A verdict the graph doesn't know, which takes the same transition as a missing one.
 - Agent fields of the wrong type, such as `actionable: "yes"`, which also fail a `when`.
 - `continueFrom` sessions, payload limits and the history budget.
 

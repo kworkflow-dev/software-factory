@@ -296,6 +296,8 @@ PrHeadReplies ==
        /\ runHead' = IF h = "present" THEN "pr" ELSE "none"
   /\ UNCHANGED <<in, onHead, maxRisk, approver, reviewer, merged>>
 
+(* pr_head's first transition makes this unreachable. It stays so that a design that reaches *)
+(* ci without a head breaks NoExpressionError.                                                *)
 CiHasNoHead ==
   /\ pc = "ci"
   /\ CiHeadFrom = "pr_head"
