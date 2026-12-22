@@ -450,12 +450,14 @@ The rules file is the sensitive-path list that sets `intake`'s risk floor (see [
 
 | Stage | Does | Gate |
 |---|---|---|
-| `elaborate` | The coordinator works with the people in the Slack thread to turn a request into an intent: the goal, who it is for, constraints, and what done means. The thread is the run's conversation. A loop of wait and reply until someone says the intent is ready. | none |
-| `intent_approval` | Shows the intent. | "Is this what we're building?" |
+| `elaborate` | The coordinator works with the people in the Slack thread to turn a request into an intent: the goal, who it is for, constraints, and what done means. The thread is the run's conversation. A loop of wait and reply until someone says the intent is ready. A thread with no ready intent after 14 days ends the run. | none |
+| `intent_approval` | Shows the intent. | "Is this what we're building?" Rejected: back to `elaborate` with the reason. A third rejection ends the run. |
 | `decompose` | An agent splits the intent into units of work: a domain sketch, and one issue per unit with its acceptance criteria, linked from a parent issue. | none |
 | `units_approval` | Shows the units and their order. | "Build these units?" Rejected: back to `decompose` with the reason. |
 | `construct` | Starts one `issue-to-merge` run per unit, in dependency order, and waits for them. | The units' own gates |
 | `integrate` | Checks the merged units together against the intent. | "Is the intent met?" Rejected: back to `decompose` for the missing units. |
+
+`decompose` runs at most 4 times in a run. A rejection that would start a fifth ends the run, and the coordinator says in the thread which units merged.
 
 It needs two kworkflow features that `issue-to-merge` doesn't: a conversation stage that listens to a Slack thread, and a way for one run to start other runs and wait for them, either a workflow-call step or triggers on the issues it opens.
 
@@ -463,11 +465,12 @@ It needs two kworkflow features that `issue-to-merge` doesn't: a conversation st
 
 | Stage | Does | Gate |
 |---|---|---|
-| `wait_rollout` | Waits for the deploy event or the rollout to finish. | none |
+| `wait_rollout` | Waits for the deploy event or the rollout to finish. With no deploy in 24 h, comments on the pull request and ends. | none |
 | `baseline` | Records the metrics that the change could affect, chosen from the pull request and the service's dashboards. | none |
 | `watch` | Polls those metrics, for example every 2 minutes for 30 minutes, and compares them with the baseline. | none |
 | `verdict` | Clear: comments on the pull request and ends. Regressed: goes to `revert_approval`. | none |
-| `revert_approval` | Shows the metrics, the change, and a revert pull request. | "Revert PR #M?" |
+| `revert_approval` | Shows the metrics, the change, and a revert pull request. | "Revert PR #M?" Approved: `revert`. Rejected: closes the revert pull request and ends. |
+| `revert` | Merges the revert pull request. | Behind `revert_approval` |
 
 The comparison is a deterministic threshold check on the queried numbers. A model chooses the metrics and writes the summary, but doesn't decide the verdict. It needs a delay step for the poll loop, and a compute step for the comparison.
 
@@ -477,13 +480,13 @@ A designer wants to try a change to a product, or build a proof of concept, and 
 
 | Stage | Does | Gate |
 |---|---|---|
-| `brief` | The coordinator agrees with the designer in the Slack thread what to build and who will see it. | "Build this?" |
+| `brief` | The coordinator agrees with the designer in the Slack thread what to build and who will see it. | "Build this?" No: the run ends. |
 | `repo` | Pushes to a `proto/<slug>` branch of the product's repository, or creates a repository from a template. | none |
-| `build` | A coder agent builds it. A reply in the thread sends the stage round again with `continueFrom`. | none |
-| `deploy` | Deploys the branch to a test environment and waits until it is healthy. | none |
+| `build` | A coder agent builds it. A reply in the thread sends the stage round again with `continueFrom`. `build` runs at most 10 times in a run, counting every reason. At the cap, the run goes to `share` with what it has. | none |
+| `deploy` | Deploys the branch to a test environment and waits until it is healthy. Not healthy within 30 minutes: back to `build` with the deploy logs. | none |
 | `proof` | Takes Playwright screenshots or a short video of the deployed app. | none |
-| `share` | Posts the link, the screenshots and the commit to the thread and the issue. | "Share it, or another round?" Another round goes back to `build`. |
-| `retire` | Keeps the run open while the prototype is deployed. | "Is this still in use?" |
+| `share` | Posts the link, the screenshots and the commit to the thread and the issue. | "Share it, or another round?" Another round goes back to `build`, unless `build` is at its cap. |
+| `retire` | Keeps the run open while the prototype is deployed. | "Is this still in use?" No: the run ends. Yes: asks again later. |
 
 The run merges nothing.
 
@@ -502,9 +505,11 @@ This blueprint is a draft. A refactor changes many repositories at once, such as
 | `plan` | An agent inventories the repositories and the change, and returns a plan with one unit per repository: the repository, the change, and the units it depends on. | none |
 | `plan_approval` | Shows the plan. | "Refactor these repositories?" Rejected: back to `plan` with the reason. |
 | `change` | For each unit, a coder changes the repository and opens a pull request. The item then waits for that pull request's CI and has it reviewed. | none |
-| `cross_check` | An agent checks the pull requests together, for example by building each dependent repository against the changed ones. | none |
-| `merge_order` | Shows the pull requests, their CI and review results, and the merge order. | "Merge in this order?" |
-| `merge` | Merges the pull requests in dependency order, one at a time. | Behind `merge_order` |
+| `cross_check` | An agent checks the pull requests together, for example by building each dependent repository against the changed ones. A failure goes back to `change` with the findings. | none |
+| `merge_order` | Shows the pull requests, their CI and review results, and the merge order. A deterministic step sorts the units by the plan's dependencies to make the order, so no agent proposes it. | "Merge in this order?" Rejected: back to `plan` with the reason. |
+| `merge` | Merges the pull requests in that order, one at a time. A failed merge stops the run, and its result lists which pull requests merged. | Behind `merge_order` |
+
+`plan` runs at most 3 times and `change` at most 3 times in a run. A transition that would pass either cap ends the run with the pull requests left open.
 
 **Workspaces in kagent 1.1.** In kagent 1.1's CRDs, `Agent.spec.workspace.repositories` and `SandboxTemplate.spec.workspace.repositories` take at most one repository. kagent clones it into `/data/workspace` during the agent's golden preparation. kagent resolves a branch or tag then, and the workspace doesn't follow later moves. kagent grants the repository's credential only to preparation. The credential is either `credentialRef`, a Secret that holds the full `Authorization` value, or `credentialProvider`, through the egress gateway. So the running agent can't push with it.
 
@@ -535,11 +540,11 @@ This blueprint is a draft. A business problem, such as falling renewals in one s
 
 | Stage | Does | Gate |
 |---|---|---|
-| `frame` | The coordinator works with the people in the Slack thread on the problem, the metric that shows it is solved, the constraints, the business owner, and a time box. | "Is this the problem?" |
+| `frame` | The coordinator works with the people in the Slack thread on the problem, the metric that shows it is solved, the constraints, the business owner, and a time box. | "Is this the problem?" No: back to the thread, at most twice, then the run ends. |
 | `investigate` | Agents work in parallel, one per angle: the numbers from metrics and BI, the customers from support tickets and the CRM, the market from web research, and earlier decisions from documents and memory. Each returns findings with their sources. | none |
 | `synthesize` | An agent turns the findings into two to four options, each with its evidence, cost and risk, and recommends one. | none |
-| `challenge` | A red-team agent, isolated from `synthesize`, tries to break the recommendation. Missing evidence sends the run back to `investigate`, at most twice. | none |
-| `decide` | The business owner reads the brief. | "Which option?" They pick one, send the run back to `investigate` with what is missing, or drop the problem. |
+| `challenge` | A red-team agent, isolated from `synthesize`, tries to break the recommendation. Missing evidence sends the run back to `investigate`, at most twice. After that, the run goes to `decide`, and the brief says what is missing. | none |
+| `decide` | The business owner reads the brief. | "Which option?" They pick one, send the run back to `investigate` with what is missing, or drop the problem. They can send it back at most twice. |
 | `act` | Opens the issues the decision needs, which start `ai-dlc` or `issue-to-merge`. It publishes the brief and schedules a check of the metric after the time the decision gives it. | none |
 
 **Rules.**
