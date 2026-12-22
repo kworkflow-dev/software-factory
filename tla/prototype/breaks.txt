@@ -1,2 +1,2 @@
 INVARIANT EveryOutcomeHasANextStage
-PROPERTY Terminates
+PROPERTY Terminates intended

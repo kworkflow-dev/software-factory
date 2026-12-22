@@ -1,10 +1,9 @@
 ------------------------------- MODULE Swat --------------------------------
 (***************************************************************************)
 (* The swat stage table and rules in docs/design.md. challenge sends the   *)
-(* run back to investigate at most twice; after that, missing evidence     *)
-(* goes on to decide. The time box sends the run to decide from any stage  *)
-(* before it. A rejected frame has no next stage in the table; "unspecified" *)
-(* marks it.                                                               *)
+(* run back to investigate at most twice. The time box sends the run to    *)
+(* decide from any stage before it. A rejected frame and a third request   *)
+(* for evidence have no next stage in the table; "unspecified" marks them. *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -23,7 +22,7 @@ MissingEvidence ==
   /\ pc = "challenge"
   /\ IF challenges < 2
        THEN pc' = "investigate" /\ challenges' = challenges + 1
-       ELSE pc' = "decide" /\ UNCHANGED challenges
+       ELSE pc' = "unspecified" /\ UNCHANGED challenges
   /\ UNCHANGED <<timeBoxOver, decided, actedOn>>
 TimeBoxEnds ==
   /\ pc \in {"investigate", "synthesize", "challenge"}

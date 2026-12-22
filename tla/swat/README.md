@@ -11,11 +11,11 @@
 
 ## Shortest paths to each broken rule
 
-The table says `challenge` loops back at most twice and not where the third request goes.
-The model sends it to `decide`. The time box sends the run to `decide` once, from
-`investigate`, `synthesize` or `challenge`.
+The time box sends the run to `decide` once, from `investigate`, `synthesize` or
+`challenge`.
 
-**`EveryOutcomeHasANextStage`.** The table gives no next stage to a rejected framing:
+**`EveryOutcomeHasANextStage`.** The table gives no next stage to a rejected framing, or to a
+third request for evidence from `challenge`, which loops back at most twice:
 1. The people reject the framing at `frame`.
 
 **`Terminates`.** `decide` can send the run back to `investigate` with no cap, and the time

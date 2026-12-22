@@ -6,7 +6,7 @@
 |---|---|---|
 | `NeverMerges` | the run merges nothing | holds |
 | `EveryOutcomeHasANextStage` | each gate answer and deploy has a next stage | breaks |
-| `Terminates` | every run ends | breaks |
+| `Terminates` | every run ends | breaks, as intended |
 
 ## Shortest paths to each broken rule
 
@@ -17,8 +17,8 @@ the table says.
 at `brief`, or to a deploy that never turns healthy:
 1. The designer says no.
 
-**`Terminates`.** `retire` keeps the run open while the prototype is in use, as the design
-intends:
+**`Terminates`.** `retire` keeps the run open while the prototype is in use. The design
+intends this, so `breaks.txt` marks the rule `intended`:
 1. The designer says build it, the coder builds, the deploy turns healthy, the screenshots
    are taken, and the designer shares it.
 2. Every 14 days the owner says it is still in use, for ever.

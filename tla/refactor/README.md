@@ -15,7 +15,10 @@
 The model has three repositories: `api`, a `client` that depends on it, and an `app` that
 depends on the client. An agent proposes the merge order at `cross_check`.
 
-**`MergesRespectDependencies`.** Nothing checks the order but the person at `merge_order`:
+**`MergesRespectDependencies`.** The table says `merge` merges in dependency order, and `plan`
+returns each unit's dependencies, but no stage says who turns them into the order that
+`merge_order` shows. The model lets `cross_check` propose any order, so only the person at
+`merge_order` checks it:
 1. The plan is approved, the pull requests open, and the cross-check passes and proposes
    `client` first.
 2. A person approves the order.
