@@ -7,22 +7,29 @@ not the stage table. It follows kworkflow's [stage semantics](https://github.com
 - A transition into a stage at its `maxVisits` fails the run with `MaxVisitsExceeded`. The
   default is 10.
 - A skipped visit leaves the stage's output empty.
-- A wait never takes an event that an earlier visit of the same wait took.
-- A rejection or a missed deadline continues with `approved` false.
-- A `when` or template that reads a missing key fails the run.
-- No stage sets `retry`, so a failed agent call fails the run.
+- A wait never takes an event that an earlier visit of the same wait took. kworkflow tracks
+  taken events by event ID, and a re-run of CI on the same commit sends a new event, so a
+  wait on a commit whose event was taken can still see a conclusion.
+- A rejection continues with `approved` false. A missed deadline does the same, unless the
+  stage's policy sets `onDeadline: fail`, which fails the run.
+- A `when` or template that reads a missing key fails the run. `==`, `in` and `!` on a key
+  an agent's reply left out are errors, and CEL's `||` and `&&` absorb an error only when
+  the other side decides the result. A reply that isn't a JSON object leaves every key out.
+- A failed agent call fails the run, once its `retry` attempts, if any, have failed too.
 
 The state holds the current stage, each stage's visits, the latest outputs that a later stage
 reads, the commit the run last heard of, whether that commit is the pull request's head, what
-passed on the head, the highest risk any review returned, and who answered the two review
-gates. `ann` and `bob` are in both the `maintainers` and `reviewers` groups.
+passed on the head, the highest risk any review returned, who answered the two review
+gates, and the stage and reply that last sent the run to `stuck`. `ann` and `bob` are in both
+the `maintainers` and `reviewers` groups.
 
 ## Rules
 
 | Rule | Says | Result |
 |---|---|---|
-| `MergeOnApprovedHead` | `merge` runs only after `approve` approved the pull request's current head | holds |
-| `StuckOnlyForCause` | the run reaches `stuck` only from a cap, a CI wait with no run, or an unknown CI conclusion or verdict | holds |
+| `MergeOnApprovedHead` | `merge` runs only after `approve` approved the pull request's current head | holds while nobody pushes during a gate other than `handoff`, which the model leaves out |
+| `StuckOnlyForCause` | the reply or count that sent the run to `stuck` shows a cap, a CI wait with no run, a CI conclusion the coder can't fix, or a verdict the graph doesn't know | holds |
+| `VisitsBounded` | no stage's visits pass its `maxVisits` | holds |
 | `ResumeGoesToCi` | a resumed `handoff` goes to `ci` | holds |
 | `EveryStepUsesAVisit` | each step before the end uses a visit, so every run reaches `end` or fails with `MaxVisitsExceeded`, `ExpressionError` or `AgentFailed` | holds |
 | `HighRiskGetsBothReviews` | at high risk, `adversarial_review` and `independent_review` pass on the head before `approve` | breaks |
@@ -33,10 +40,9 @@ gates. `ann` and `bob` are in both the `maintainers` and `reviewers` groups.
 | `NoVisitCapFailure` | no run fails with `MaxVisitsExceeded` | breaks |
 | `NoExpressionError` | no run fails on a `when` or template that reads a missing key | breaks |
 
-`IssueToMerge.cfg` checks the rules that hold on 4,515,416 states. It stops exploring at two
-`handoff` visits and leaves out the variables these rules don't read, which never change a
-step. Without the bound, the same rules hold on 21,507,112 states, in 7 minutes 39 seconds on 10
-cores. `EveryStepUsesAVisit` replaces a liveness check that every run ends, because TLC can't check
+`IssueToMerge.cfg` checks the rules that hold on 7,015,860 states, in 3 minutes 22 seconds on
+10 cores. It stops exploring at two `handoff` visits and leaves out the variables these rules
+don't read, which never change a step. `EveryStepUsesAVisit` replaces a liveness check that every run ends, because TLC can't check
 liveness with `VIEW`. No stage stays put, visits never go down, and each stays at or below its
 `maxVisits`, so every run reaches `end` or fails.
 
@@ -75,28 +81,30 @@ only the latest review's risk, so a later review can lower it:
 **`CiWaitsOnPrHead`.**
 1. The coder pushes A. CI concludes `cancelled`, so the run goes to `stuck`.
 2. A maintainer takes over. The person pushes B and resumes.
-3. `ci` waits on A again. A's event was taken already, so the wait can only time out.
+3. `ci` waits on A again. A's event was taken already, so the wait sees a conclusion only if
+   someone re-runs CI on A, and it never sees B's.
 
-**`NoVisitCapFailure`.** 28 steps. Each take-over without a new push sends the run through
-`ci`, which can only time out:
-1. The coder pushes A. No CI run within 2 hours, so the run goes to `stuck`. A person takes
-   over and resumes without a push.
-2. A's CI run arrives late and fails. The coder pushes, and CI fails on the next three
-   commits too, so the coder pushes four times in all.
-3. CI concludes `cancelled` on the fifth commit. A person takes over and resumes.
-4. That resume and three more each wait 2 hours for an event the wait already took, and go
-   back to `stuck`.
-5. The next resume enters `ci` for the eleventh time. The run fails with `MaxVisitsExceeded`.
+**`NoVisitCapFailure`.** 29 states. Take-overs have no cap, and each resume enters `ci`:
+1. The coder pushes A. CI concludes `cancelled`, so the run goes to `stuck`.
+2. A person takes over, re-runs CI on A and resumes. CI is cancelled again. This repeats
+   five more times. In the last take-over the person pushes B, and the run still waits on A.
+3. A's CI run fails, so the run goes to `implement`. The coder pushes, and CI fails on the
+   next three commits too.
+4. The coder's fourth push sends the run into `ci` for the eleventh time. The run fails with
+   `MaxVisitsExceeded`.
 
-**`NoExpressionError`.** Three paths:
-1. The coder pushes and CI passes. `review` returns `approve` with no `risk` field. Intake's
-   risk is low and there's no label, so the fourth `when` reads the missing key, and the run
-   fails. A reply in the wrong shape should go to `stuck`.
-2. The coder's sixth visit is skipped, which empties its output, and the run goes to
+**`NoExpressionError`.** Four paths. The first is the shortest:
+1. `intake` replies without `actionable`. The first `when` reads the missing key, and the
+   run fails. Intake has no transition to `stuck`.
+2. The coder pushes and CI passes. `review` replies without a `verdict`. The first `when`,
+   `verdict == 'changes' && visits < 3`, reads the missing key before the `has()` test in
+   the third, and the run fails. A reply without `risk` fails the same way at the fourth
+   `when` when intake's risk is low and there's no label.
+3. The coder's sixth visit is skipped, which empties its output, and the run goes to
    `stuck`. A person takes over and resumes. `ci`'s correlation reads
    `steps.implement.output.data.headSha`, which is missing, and the run fails. A take-over
    after the implement cap can't resume.
-3. A high alignment need sends the run to `spec`. The plan gate rejects three times, so the
+4. A high alignment need sends the run to `spec`. The plan gate rejects three times, so the
    run goes to `stuck`. A person takes over and resumes. `implement` never ran, so `ci`'s
    correlation fails the same way.
 
@@ -112,7 +120,10 @@ only the latest review's risk, so a later review can lower it:
   stale or missing commit. `handoff` needs to return the new head, and `ci` should read it.
 - Take-overs have no cap. They end in `MaxVisitsExceeded`.
 - A missing key in a reply fails the run instead of sending it to `stuck`. Each `when` that
-  reads a reply's field needs a `has()` test first.
+  reads a reply's field needs a `has()` test first, and intake needs a transition to `stuck`.
+- "What goes into a rework" says `implement` reads `steps.approve.output.reason`. A stage that
+  hasn't run has an empty output, so on `implement`'s first visit that read fails the run.
+  The YAML leaves `implement`'s `data` out, so the model doesn't check it.
 
 Two smaller findings. The stage table gives `plan_approval` a 48 h deadline, and its
 `maintainers` policy in the YAML says 72 h. A missed deadline on `stuck` or `handoff` ends
@@ -121,7 +132,10 @@ the run, so when nobody answers, the run ends as abandoned with no person choosi
 ## Leaves out
 
 - Several CI runs on one commit, which the wait takes oldest first.
-- Pushes during a gate, other than in `handoff`.
+- Pushes during a gate, other than in `handoff`. A push while `approve` is open would let
+  `merge` merge a head nobody approved, so `MergeOnApprovedHead` holds only without one.
+- Messages and `data` templates, which the YAML shortens.
+- Agent fields of the wrong type, such as `actionable: "yes"`, which also fail a `when`.
 - `continueFrom` sessions, payload limits and the history budget.
 - Retries inside a step.
 

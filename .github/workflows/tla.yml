@@ -22,7 +22,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Check the spec matches the design's Workflow
-        run: ruby tla/check-drift.rb
+        run: ruby tla/check-drift.rb && ruby tla/check-drift-test.rb
       - name: Download tla2tools.jar
         run: |
           curl -fsSLo "$RUNNER_TEMP/tla2tools.jar" \

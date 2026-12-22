@@ -6,7 +6,7 @@ gate answer, missed deadline and agent failure, so TLC tries each order of them.
 
 | Directory | Models | States TLC checks |
 |---|---|---|
-| [issue-to-merge](issue-to-merge/README.md) | The Workflow YAML, with kworkflow's stage semantics | 4,515,416 in CI, 21,507,112 without the take-over bound |
+| [issue-to-merge](issue-to-merge/README.md) | The Workflow YAML, with kworkflow's stage semantics | 7,015,860 |
 | [ai-dlc](ai-dlc/README.md) | The stage table | 18 |
 | [deploy-watch](deploy-watch/README.md) | The stage table | 24 |
 | [prototype](prototype/README.md) | The stage table | 16 |
@@ -18,12 +18,15 @@ Each directory holds:
 - `<Spec>.cfg`, the rules that hold. TLC must pass it.
 - `breaks.txt`, the rules the design breaks today, one `INVARIANT` or `PROPERTY` per line.
   TLC must still find a counterexample for each. When a design change fixes one, the check
-  fails until you move the rule into `<Spec>.cfg`.
+  fails until you move the rule into `<Spec>.cfg`. A third word, `intended`, marks a rule
+  the design breaks on purpose.
 - `view.mjs`, the labels for the chart.
 - `README.md`, the chart and the shortest path to each broken rule.
 
-Only `issue-to-merge` models a Workflow. The other five model their stage tables, so a gate
-there holds only because the table puts it before the action. Where a table gives an
+Only `issue-to-merge` models a Workflow, and only its spec has a drift check against the
+design. The other five model their stage tables, so a gate there holds only because the
+table puts it before the action, and nothing fails when the table changes and the spec
+doesn't. Where a table gives an
 outcome no next stage, the model goes to `unspecified`, and `EveryOutcomeHasANextStage`
 breaks. Where a table has a loop with no cap, `Terminates` breaks with a run that loops for
 ever.
@@ -47,7 +50,7 @@ Check one config:
 
 ```sh
 cd tla/swat
-java -XX:+UseParallelGC -cp ../../tla2tools.jar tlc2.TLC -workers auto -config Swat.cfg Swat.tla
+java -Xmx8g -XX:+UseParallelGC -cp ../../tla2tools.jar tlc2.TLC -workers auto -config Swat.cfg Swat.tla
 ```
 
 To see one broken rule's counterexample, write a config with the `CONSTANTS` and
@@ -56,18 +59,26 @@ Leave out `VIEW` and `CONSTRAINT`. `check.sh` builds these configs the same way.
 
 ## Keep the issue-to-merge model in step with the design
 
-`IssueToMerge.tla` holds the Workflow's `next` lists in `Transitions` and its stage settings in
-`Settings`, copied from the YAML. `check-drift.rb` reads the Workflow block in
-`docs/design.md` and fails when either differs:
+`IssueToMerge.tla` holds the Workflow's `next` lists in `Transitions`, copied from the YAML.
+`Settings` holds the rest of what the model depends on: each stage's kind, policy, `if`,
+`maxVisits`, `timeout`, `retry`, `onReject`, `onTimeout`, wait correlation and filter, and agent
+`data`, and each human policy's groups, users, deadline, `onDeadline` and
+`separationOfDuties`. `check-drift.rb` reads the Workflow block in `docs/design.md` and fails
+when either differs. `check-drift-test.rb` edits a copy of the Workflow in each of those
+places and checks that `check-drift.rb` fails on every edit:
 
 ```sh
 ruby tla/check-drift.rb           # compare
 ruby tla/check-drift.rb --print   # the TLA+ text the YAML implies
 ruby tla/check-drift.rb --mermaid # the stage graph, as Mermaid
+ruby tla/check-drift-test.rb      # check that each kind of edit fails the drift check
 ```
 
 The spec's `Eval` gives each `when` its meaning. A `when` that `Eval` doesn't know stops TLC
-with an error, so a changed condition needs a change to `Eval` too.
+with an error, so a changed condition needs a change to `Eval` too. The kind, the correlation
+and `onDeadline` work the same way, through `AgentStages`, `CiHeadFrom` and
+`FailsOnDeadline`. A changed deadline, group or filter fails only the drift check, because
+the model has no clock, people per group or event payloads.
 
 ## Draw the charts
 
