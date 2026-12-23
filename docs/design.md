@@ -1,6 +1,6 @@
 # Software factory design
 
-Status: draft for review, 2026-12-21.
+Status: draft for review, 2026-12-23.
 
 ## Goal
 
@@ -17,17 +17,18 @@ Out of scope for the first version:
 | Use case | Blueprint | Status |
 |---|---|---|
 | An issue to a merged pull request | [`issue-to-merge`](#the-issue-to-merge-blueprint) | designed |
-| The pilot, which takes a kworkflow issue labelled `factory` to a pull request the owner merges | `issue-to-merge`, [first cut](#rollout) | pilot |
+| The pilot, which takes a kworkflow issue labelled `factory` to a pull request the owner merges | `issue-to-merge`, [first cut](#rollout) | pilot, run once end to end |
 | A Slack conversation to units of work | [`ai-dlc`](#the-ai-dlc-blueprint) | designed |
 | Watching a deploy | [`deploy-watch`](#the-deploy-watch-blueprint) | designed |
 | A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
-| A large refactor across many repositories | [`refactor`](#the-refactor-blueprint) | draft, waiting on kworkflow#76 |
+| Adopting gRPC across an organisation's services | [`refactor`](#two-refactors-as-examples) | draft, rollout step 3, waiting on a kworkflow step that starts another Workflow |
+| A major update of an API that many repositories call | [`refactor`](#two-refactors-as-examples) | draft, the same blueprint |
 | A business problem, worked by a team of agents to a decision and the work it needs | [`swat`](#the-swat-blueprint) | draft |
 | Reviewing a pull request and replying in its conversation | [`pr-review`](#the-pr-review-blueprint) | rollout step 1 |
 | A pull request's review depth and merge class | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review), read by each blueprint's merge gate | rollout step 1 |
 | A failed CI check, told flaky or real, re-run or reported | [`ci`](#the-ci-blueprint) | rollout step 1 |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
-| Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 2 |
+| Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 4 |
 | Cutting a release with release-please and rolling it out | [`release`](#the-release-blueprint) | draft |
 | A firing alert, mitigated with approval and followed up | [`incident`](#the-incident-blueprint) | draft |
 | Comparing models, harnesses and prompts on the same tasks | [`agent-evals`](#the-agent-evals-blueprint) | draft |
@@ -51,7 +52,7 @@ Charts are published to `oci://ghcr.io/kworkflow-dev/software-factory/charts/<na
 The factory is the first large user of kworkflow's API, so it will show where the API is hard to use. An earlier review of the API against Argo, Tekton, Testkube and GitHub Actions ([kworkflow#83](https://github.com/kworkflow-dev/kworkflow/issues/83)) found the core shape small, and these gaps at the edges:
 - a Workflow declares no inputs;
 - nobody can start a run by hand, which kworkflow#98 has since fixed with `POST /v1/runs`;
-- there is no offline lint;
+- there was no offline lint, which kworkflow#126 has since fixed with `kworkflow compile -f`;
 - there are two expression forms, bare CEL and `${{ }}` templates;
 - a wait's meaning is split between the Workflow and the EventSource.
 
@@ -67,7 +68,7 @@ The factory needs the first three, and stages add more surface. We should settle
 | `pr-review` | A pull request that opens, or a reply in its conversation | Depth and merge-class labels, review comments, and a reply to each question asked of the reviewer |
 | `ci` | A failed CI run on a pull request no other blueprint owns, or on the default branch | A diagnosis on the pull request, one re-run of a flaky check, and an issue for each flake or broken default branch |
 | `prototype` | A designer's request in Slack | A deployed prototype, its screenshots and its link, shared in the thread |
-| `refactor` | A change that spans many repositories | One pull request per repository, merged in dependency order |
+| `refactor` | A change that spans many repositories | Every planned repository changed, wave by wave, and the old version removed, or a list of what is stuck or skipped |
 | `swat` | A business problem, framed with people in Slack | A decision the business owner makes from an evidence brief, and the issues that carry it out |
 | `dependency-update` | A Renovate pull request, or a security advisory with no update yet | The update merged by its merge class, or an issue for `issue-to-merge` |
 | `release` | release-please's release pull request | A published release, rolled out environment by environment, each watched by `deploy-watch` |
@@ -498,20 +499,115 @@ It needs the `proof` stage earlier in the rollout, the Slack bridge, and a way t
 
 ## The `refactor` blueprint
 
-This blueprint is a draft. A refactor changes many repositories at once, such as renaming an API that other repositories call. The run plans the change, opens one pull request per repository, and merges them in dependency order.
+This blueprint is a draft. A refactor changes many repositories for one reason, such as adopting gRPC or moving every caller to a new API version. The services can't all switch at once, so the run works in waves. People merge and release one wave before the next one starts.
 
-| Stage | Does | Gate |
+- A **unit** is one change to one repository in one wave. A repository can have a unit in several waves, for example one to serve the new version and one to remove the old one.
+- A **wave** is a set of units that don't depend on each other. Every unit depends only on units in earlier waves.
+- The **pilot** is the wave's first unit. It runs alone, and its result becomes a written **recipe** that the wave's other units follow.
+- The **swarm** is the rest of the wave. Each unit gets its own `issue-to-merge` run, with its own code, CI and review loop.
+
+A large refactor has four waves. The plan leaves out the ones it doesn't need. A rename that each repository can make on its own, such as a shared configuration key that nothing reads at run time, is one wave.
+
+| Wave | What it changes | When the next wave can start |
 |---|---|---|
-| `plan` | An agent inventories the repositories and the change, and returns a plan with one unit per repository: the repository, the change, and the units it depends on. | none |
-| `plan_approval` | Shows the plan. | "Refactor these repositories?" Rejected: back to `plan` with the reason. |
-| `change` | For each unit, a coder changes the repository and opens a pull request. The item then waits for that pull request's CI and has it reviewed. | none |
-| `cross_check` | An agent checks the pull requests together, for example by building each dependent repository against the changed ones. A failure goes back to `change` with the findings. | none |
-| `merge_order` | Shows the pull requests, their CI and review results, and the merge order. A deterministic step sorts the units by the plan's dependencies to make the order, so no agent proposes it. | "Merge in this order?" Rejected: back to `plan` with the reason. |
-| `merge` | Merges the pull requests in that order, one at a time. A failed merge stops the run, and its result lists which pull requests merged. | Behind `merge_order` |
+| Contract | The shared `.proto` files and their generated code, or the new API version's specification and client library | The new packages are published |
+| Providers | Each service serves the old and the new version together | Every provider that a caller needs runs in production |
+| Callers | Each caller moves to the new version | The callers run in production, and the [usage check](#the-usage-check-before-cleanup) finds no use of the old version |
+| Cleanup | The old version's handlers, clients and definitions go | This is the last wave |
 
-`plan` runs at most 3 times and `change` at most 3 times in a run. A transition that would pass either cap ends the run with the pull requests left open.
+### Two refactors as examples
 
-**Workspaces in kagent 1.1.** In kagent 1.1's CRDs, `Agent.spec.workspace.repositories` and `SandboxTemplate.spec.workspace.repositories` take at most one repository. kagent clones it into `/data/workspace` during the agent's golden preparation. kagent resolves a branch or tag then, and the workspace doesn't follow later moves. kagent grants the repository's credential only to preparation. The credential is either `credentialRef`, a Secret that holds the full `Authorization` value, or `credentialProvider`, through the egress gateway. So the running agent can't push with it.
+Both use cases run the same stages. Only the plan differs. The person who runs the refactor is its **lead**, such as a platform engineer or the API's owner.
+
+| | gRPC adoption | A major API update |
+|---|---|---|
+| Request | "Move the calls between our services from JSON over HTTP to gRPC. Leave the routes that browsers and partners call." | "Replace v1 of the orders API with v2, which pages its results and drops two fields." |
+| Who starts it | The lead labels an issue `refactor` in the refactor's home repository | The lead does the same, or asks the coordinator in Slack |
+| Contract | Adds the `.proto` files, the generated clients and a breaking-change check in CI | Adds the v2 specification and publishes a client library for it |
+| Providers | Each service serves gRPC next to HTTP, from the same business logic. The pilot is one service with few callers. | The orders service serves v1 and v2 together. This wave has one unit, so the pilot is the whole wave. |
+| Callers | Each caller uses the generated client in place of its HTTP client | Each caller moves to the v2 client, reads pages, and stops reading the two fields |
+| Usage check | Requests to the old HTTP routes, counted at the service mesh or in each service's metrics | Requests to v1 by caller, and repositories that still depend on the v1 client library |
+| Cleanup | Removes the old HTTP handlers and clients | Removes v1's handlers, specification and client library |
+| Done | The planned calls use gRPC, the old internal routes are gone, and the browser and partner routes still work | v1 is gone and every caller uses v2 |
+
+In both, the lead approves the plan, each wave's recipe and the start of each next wave. A person approves each unit's merge, as in every `issue-to-merge` run. If units stay stuck or skipped, the run ends with their list, and the refactor isn't done until a person finishes them or removes them from the plan.
+
+A breaking release of a shared library follows the API update's plan. It has no traffic to measure, so its usage check reads only dependency data.
+
+### The stages
+
+| Stage | Does | Gate | Next |
+|---|---|---|---|
+| `plan` | An agent lists the repositories from code search and dependency data. It commits `plan.md` to a branch of the home repository, and returns the units: each one's repository, change, wave, dependencies, risk and CI workflow. | none | A unit that depends on its own wave or a later one, more than 8 waves, or a missing field: `plan` again. Still wrong after 3 visits: `report`. Otherwise: `plan_approval`. |
+| `plan_approval` | Links the plan at its commit, with the number of units and waves. | "Refactor these repositories in this order?" | Rejected: `plan` with the reason, or `report` after `plan`'s third visit. Approved: `open_wave`, or `usage` if the run's first wave is the cleanup. |
+| `open_wave` | An agent opens an issue in each of the wave's repositories, linked from the refactor's own issue. It leaves out a unit whose dependency didn't merge, and lists it as skipped. | none | No unit left: `report`. Otherwise: `pilot`. |
+| `pilot` | Runs `issue-to-merge` on one unit and waits for it. | The unit's own gates | Merged: `recipe`, or `swarm` with nothing to run if the wave has no other unit. Not merged: `report`. |
+| `recipe` | An agent reads the pilot's pull request, its CI failures and its review. It commits the recipe to the home repository: the steps, the mistakes to avoid, and how to check the result. | none | `recipe_approval` |
+| `recipe_approval` | Links the recipe at its commit. | "Should the other N repositories follow this recipe?" | Approved: `swarm`. Rejected: `recipe` with the reason, or `report` after 16 recipes in the run. |
+| `swarm` | Runs `issue-to-merge` on each of the wave's units that hasn't merged, a limited number at a time, and waits for all of them. One failure doesn't stop the others. | Each unit's own gates | `release_check` |
+| `release_check` | An agent finds the release and the deployment that hold each merged commit. It posts the units on the refactor's issue as done, stuck or skipped, with a reason for each one that isn't done. | none | The next wave is the cleanup: `usage`. Otherwise: `wave_gate`. |
+| `usage` | A `waitEvent` for a report that nothing uses the old version. 14-day timeout. | none | Such a report: `wave_gate`. Timed out: `report`, with the old version still running. |
+| `wave_gate` | Shows the wave's counts, and links the list and the usage report. | "Is this wave released, and may the next one start?" 14-day deadline, with a reminder every 2 days. A missed deadline fails the run. | Approved: `open_wave` for the next wave, or `report` after the last one. Rejected: `swarm` again, or `report` after 20 visits or before the run has opened a wave. |
+| `report` | Posts the final list on the refactor's issue: done, stuck and skipped, with links. | none | end |
+
+**Waves replace three stages of the first draft.**
+- `cross_check` built unmerged pull requests against each other. Now each unit builds in its own CI against a contract that is already released, so there is nothing unmerged to build against.
+- `merge_order` is now the wave order. Units in one wave don't depend on each other, so they merge in any order. The transition after `plan` checks the order in CEL, and the lead approves it in `plan_approval`.
+- `merge` is now `issue-to-merge`'s own `merge`, behind its own gate.
+
+**Rules.**
+- Each agent stage has a human policy. A model can ask a question even when its prompt says not to, and a step without a policy then fails.
+- CEL computes the wave's number from `open_wave`'s visit count. No agent chooses which wave runs.
+- The refactor's issue and the units' issues never get the `factory` label, which would start a second run for the same work.
+- A unit counts as done when its pull request merged, not when its issue closed, because a coder can forget to link the issue.
+
+### What `issue-to-merge` changes for a unit
+
+The unit's run is the same blueprint with these changes:
+- it returns an `output` with the outcome (`merged`, `stuck` or `skipped`), the pull request, the merged commit and a reason;
+- it reads the recipe at its approved commit, in `implement` and in `review`, so the reviewer checks the diff against the recipe;
+- it takes its alignment need as low, because the lead already approved the plan, and its risk from the plan;
+- in the swarm, a run that gets stuck ends as `stuck` and leaves its pull request open, instead of waiting 7 days for a person. The pilot keeps the `stuck` gate, because the lead is following it;
+- a run that finds the unit's pull request already merged ends as `merged`. If it finds an open one, the coder continues on that branch and pushes at least one new commit. kworkflow keeps a CI event for at most 24 hours, so a wait on an old commit can miss its result.
+
+### Runs that last weeks
+
+- **A stuck unit holds up only the units that depend on it.** The others in its wave go on to merge. `release_check` lists the stuck unit with its reason.
+- **A person hands a repository back at `wave_gate`.** They push what they want to the unit's branch, or comment on its issue, and reject the gate. `swarm` then runs again on every unit of the wave that hasn't merged. A `refactor/skip` label on a unit's issue makes `intake` end that unit's run as `skipped`.
+- **The lead can also go on without the stuck units.** Approving the gate starts the next wave, and `open_wave` skips the units that depended on them.
+- **A run that failed or was cancelled continues as a new run.** Its input names the approved plan's commit and the wave to start from. `plan` returns the units of that plan, and the lead approves them again. Units that already merged end at once. The same input continues a refactor that ended because its usage check timed out or a pilot didn't merge.
+- **Progress shows on GitHub while a wave runs.** The units' issues are sub-issues of the refactor's issue. Each unit's run also has its own Slack thread where the bridge is set up for it.
+- **Step timeouts need setting.** A kworkflow step times out after 6 days by default, so `swarm`, each unit in it, and the gates set longer ones.
+
+### The usage check before cleanup
+
+A scheduled job counts the uses of the old version and the new one, and posts the counts to a kworkflow `direct` EventSource with its own ServiceAccount token. The counts come from request metrics, a dependency graph, or both, as the plan says. `usage` is a `waitEvent` whose filter compares the numbers, so no agent reads or judges them.
+
+- The old version's count must be zero for a whole window. The window is longer than the longest gap between two calls, such as a monthly job's.
+- The new version's count must be above zero. A metric with a wrong name also reads as zero, and this catches it.
+- No approval gets a run past the check. `wave_gate` can start the cleanup only after `usage` has passed.
+
+### How large a swarm can be
+
+`swarm` runs at most `concurrency` units at once. Set it to the smallest of these:
+- **Model capacity.** Each working unit makes its own model calls, so the limit is how many requests the coder's and the reviewer's models take at once, under the provider's rate limit and the blueprint's spend cap.
+- **kagent actors.** Each session that is working holds one actor, which reserves 1 CPU and 1 GiB. Ten units at once need 10 CPUs and 10 GiB free in the worker pool. A unit runs one agent at a time, and kagent suspends its actor between turns, so a unit that waits for CI or a person holds none. Golden preparation and other blueprints use the same pool.
+- **kworkflow.** A `forEach` runs at most 50 items at once and takes at most 200, so a wave has at most 200 units after the pilot.
+
+A unit that waits for CI or a merge approval still holds its place in the swarm. For example, 40 units that each take a day finish in 4 days at 10 at once, and in 10 days at 4 at once. The people who approve merges can be the slowest part (open question 15).
+
+### What the credential reaches
+
+Every unit uses the same coder Agent, and that Agent has one EgressPolicy grant. The grant covers every repository the GitHub App's token can write to, for the whole session. So a coder working on one repository can push to all of them, and text in one repository could trick it into doing so. These limit the damage:
+- `refactor` installs in its own namespace, with its own copy of `issue-to-merge`, its own coder and its own GitHub App. The pilot's coder gets no new access.
+- The App is installed only on repositories the blueprint may change. A generator that mints its tokens can name fewer, so it lists the approved plan's repositories.
+- The coder's token has no Workflows permission, and a ruleset on each default branch requires a pull request and a review, with no bypass for the App.
+
+CI events must reach kworkflow from every repository in the plan, through an organisation webhook or a GitHub App that only sends events.
+
+### Workspaces in kagent 1.1
+
+In kagent 1.1's CRDs, `Agent.spec.workspace.repositories` and `SandboxTemplate.spec.workspace.repositories` take at most one repository. kagent clones it into `/data/workspace` during the agent's golden preparation. kagent resolves a branch or tag then, and the workspace doesn't follow later moves. kagent grants the repository's credential only to preparation. The credential is either `credentialRef`, a Secret that holds the full `Authorization` value, or `credentialProvider`, through the egress gateway. So the running agent can't push with it.
 
 A spike on kagent 1.1.0 in a kind cluster tested this with an in-cluster Git server and a mock model. It found:
 - **Each session gets its own copy of `/data/workspace`.** A file one session wrote wasn't in another session of the same Agent.
@@ -524,15 +620,40 @@ A spike on kagent 1.1.0 in a kind cluster tested this with an in-cluster Git ser
 - **A run can't pick the repository or the ref.** Both are fixed per Agent or SandboxTemplate. kagent#3971 (several repositories in one workspace) is open and needs design, with a draft in kagent#3994.
 - **Changing the ref broke `kagent agent session upgrade` once.** The session stayed stuck, and the worker logged "workspace receipt conflicts with the configured source". Start new sessions instead.
 
-**The design that follows.** One Agent with an empty workspace serves every repository. Each repository gets its own session, which clones that repository at run time through the EgressPolicy grant, makes the change and opens the pull request. Sessions are separate and run in parallel, so no Agent per repository is needed, nothing goes stale, and no session is upgraded. The costs:
+**The design that follows.** One coder Agent with an empty workspace serves every unit. Each unit gets its own session, which clones that repository at run time through the EgressPolicy grant, makes the change and opens the pull request. Sessions are separate and run in parallel, so no Agent per repository is needed, nothing goes stale, and no session is upgraded. The costs:
 - Every session clones from scratch.
 - Every suspend uploads the whole workspace, so a session holds one repository, not all of them.
-- The run's fan-out must stay under the worker pool's free actor slots.
-- The EgressPolicy grant reaches every repository on the Git host it names for the whole session, so the GitHub App behind it is installed only on the repositories the blueprint may change.
+- The swarm's `concurrency` must stay under the worker pool's free actor slots.
+- One grant covers every repository, as [What the credential reaches](#what-the-credential-reaches) says.
 
-`cross_check` is the one stage that needs several repositories together. It clones the changed branches into one session.
+### What `refactor` needs from kworkflow
 
-**Fan-out limits.** A `forEach` takes at most 200 items. Its item body is a list of agent, approval and `waitEvent` steps with no loop, so a pull request that fails review can't go back to its coder inside the item. Today a `forEach` stage compiles only as the one stage of its Workflow, with one step and `maxVisits: 1`, because of the stage history budget ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). So the stage graph above doesn't compile yet. Until #76 lands, the blueprint is either a linear Workflow with no rework loops, or a parent that starts a child run per repository, such as an `issue-to-merge` run. A large fan-out needs child runs anyway, to keep each repository's events out of the parent's history.
+Each row was checked against kworkflow 0.29.0. Only the first one blocks a first version.
+
+| Need | Used for | In 0.29.0 | First version |
+|---|---|---|---|
+| A step that starts another Workflow and waits for it | `pilot` and `swarm`, and each unit inside `swarm` | no | must have |
+| A cap on open agent sessions across runs | Raising `concurrency`, so that units waiting for a person don't hold back the others | no, on the roadmap | can wait. A low `concurrency` keeps the swarm inside the pool. |
+| Approvers chosen from the run's data | Each repository's owners approve its merge | no, a policy's users and groups are fixed, and this is on the roadmap | can wait. One group approves, and each repository's rules require a code owner's review. |
+| A run's status that lists the runs it started | Done, stuck and skipped, while a wave runs | no | can wait. The refactor's issue lists its sub-issues. |
+| A step that calls a tool | `merge`, `open_wave` and `release_check` without an agent | no, on the roadmap | can wait. An agent does it, and a person checks the result at the next gate. |
+| A named failure when a model is out of quota | A swarm that pauses, instead of a wave of stuck units | no | can wait. The units come back stuck, and rejecting `wave_gate` runs them again. |
+| Runs that survive every upgrade | A refactor that is open across a breaking kworkflow release | not before 1.0. The release notes say when open runs must finish or be cancelled first. | can wait. Cancel the run, upgrade, and start a new one from the same plan and wave. |
+
+The blueprint needs these things from the step that starts another Workflow:
+- It works as a stage, for `pilot` and `swarm`, and inside a `forEach`.
+- It passes input to the run it starts, and returns that run's `output`.
+- A started run that fails is a result the graph can branch on. It doesn't fail the refactor.
+- It works three levels deep, because `refactor` starts `refactor-wave`, which starts `issue-to-merge`.
+- It waits for weeks, and the started run's history stays out of the refactor's.
+- Cancelling the refactor cancels every run under it.
+- The started run is a run like any other. It has its own human gates, takes messages, and shows in the run list and in Slack.
+
+**The swarm is a Workflow of its own.** A stage graph can't hold a `forEach` stage next to other stages, because the compiler counts 200 items a visit against the run's history budget ([kworkflow#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). So `swarm` starts `refactor-wave`, a linear Workflow whose only step is a `forEach` with `onFailure: continue`. The blueprint doesn't wait for #76. With agent steps standing in for the missing step, kworkflow 0.29.0 compiles both Workflows, with every cap in the stage table.
+
+These parts exist in 0.29.0: stages, visit counts, `forEach` with `concurrency` and `onFailure: continue`, a Workflow's `output`, `waitEvent` on a `direct` source, deadlines with reminders, and starting a run by API or from the coordinator.
+
+**Without the new step,** a person can run one wave at a time as a linear Workflow. Its steps are the pilot, the recipe, the recipe's approval, and a `forEach` that labels each unit's issue `factory` and waits for its pull request to close. The person starts each wave by hand, which stands in for `wave_gate`. A stuck unit then looks like a slow one until the wait times out, and cancelling the wave doesn't stop the units.
 
 ## The `swat` blueprint
 
@@ -829,7 +950,7 @@ Artifacts go to S3-compatible storage under a per-run prefix. One comment on the
 ## Safety
 
 - **Agents read, the workflow writes.** Review and intake agents get read-only credentials. Writers get the narrowest token their stage needs. Later, agents propose writes as structured intents, and a deterministic tool step checks each one against the stage's allowlist and performs it, so a merge can only happen behind the gate.
-- **Credentials.** Tokens live in Secrets, scoped per blueprint. Where kagent's egress gateway supports it, the agent sees a placeholder and the gateway adds the real credential per host.
+- **Credentials.** Tokens live in Secrets, scoped per blueprint. A coder's grant covers every repository its token can write to, so a blueprint that writes to many repositories gets its own GitHub App (see [What the credential reaches](#what-the-credential-reaches)). Where kagent's egress gateway supports it, the agent sees a placeholder and the gateway adds the real credential per host.
 - **Network.** Each blueprint sets the hosts its agents may reach, at blueprint and stage scope. A deny at either scope wins.
 - **Untrusted input.** Issue bodies, comments, Slack messages and webhook payloads go in an agent's `data`, never in its instructions. Public repositories keep interaction limits and required review on `main`.
 - **Per-tool policy.** Each tool is allowed, needs approval, or is blocked. "Needs approval" becomes a kworkflow gate.
@@ -849,6 +970,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 - **Bytes bind before events.** A run's result holds every step's output. Without external storage, a result over 1.5 MiB fails the run with `ResultTooLarge`, and an agent reply over 256 KiB fails its step with `OutputTooLarge` ([kworkflow#91](https://github.com/kworkflow-dev/kworkflow/pull/91), which fixed the stuck runs in #77). Agents keep replies short and put logs, diffs and recordings in storage as links.
 - Most of `issue-to-merge`'s bytes are GitHub CI events. The CI wait takes only completed runs of one named workflow.
 - A long Slack conversation, as in `ai-dlc`'s `elaborate`, needs continue-as-new. A per-file review over about 30 files needs a child workflow per item. Both are open in kworkflow#76.
+- A `refactor` swarm is limited by model capacity, by kagent actors at 1 CPU and 1 GiB each, and by `forEach`'s 200 items, 50 at once (see [How large a swarm can be](#how-large-a-swarm-can-be)).
 - A gate open for more than 6 days ends the agent's session, so `continueFrom` starts a new conversation after it.
 
 ## What kworkflow needs
@@ -864,41 +986,46 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | Starting a run by API, `POST /v1/runs` | done: #98 | starting by hand |
 | The coordinator's MCP run tools | done: #99 | @factory, Slack starts |
 | Recording the person behind a coordinator's start | #93 item 2 | `excludeInitiator` on runs the coordinator starts |
-| Slack bridge | #67, #93 items 1 to 3 | @factory, Slack gates and steering |
+| Slack bridge: run threads, gate buttons, replies to a run | done, in 0.29.0 | Slack gates and steering |
+| Talking to an agent in Slack by mentioning it | #129 | @factory |
 | Jira webhook profile | to file | Jira starts |
 | Listening conversation stage | #67 | `ai-dlc` |
-| Workflow-call step, or a run that waits on runs it starts | roadmap | `ai-dlc`, `release`, `ci` triage inside `issue-to-merge` |
+| A step that starts another Workflow and waits for it | in design | `refactor` ([what it needs](#what-refactor-needs-from-kworkflow)), `ai-dlc`, `release`, `ci` triage inside `issue-to-merge` |
+| A cap on open agent sessions across runs | roadmap | larger swarms in `refactor` |
+| Approvers chosen from the run's data | roadmap | each repository's owners approving its merge in `refactor` |
+| A run's status that lists the runs it started | to file | progress in `refactor` |
 | Delay step and compute step | roadmap, to file | `deploy-watch`, `agent-evals` |
-| Tool step with safe outputs | roadmap, to file | merges without an agent, `classify`, `ci` re-runs |
+| Tool step with safe outputs | roadmap, to file | merges without an agent, `classify`, `ci` re-runs, `refactor`'s release check |
 | Sending an event to the open run it belongs to, instead of starting a new run | to file | `incident` |
 | Cleanup stage that always runs | to file | Kubernetes dev and test |
 | `isolated` agent stages, a `decide` step | to file | reviews, model decisions |
-| Separation of duties across gates, so the independent reviewer can't also approve the merge | to file | high-risk changes |
-| Measured budget, `forEach` items | #76 | per-file review, `refactor`, `agent-evals` |
-| A child run per `forEach` item, or a `forEach` stage in a looping graph | #76 | `refactor`, `agent-evals` |
-| Model-quota failure and trigger auto-pause | to file | model budget |
-| Offline `kworkflow compile -f` | roadmap | this repository's CI |
+| Separation of duties across gates, so the independent reviewer can't also approve the merge | #125 | high-risk changes |
+| Measured budget, `forEach` items | #76 | per-file review, `agent-evals` |
+| A `forEach` stage in a looping graph | #76 | `agent-evals` |
+| Model-quota failure and trigger auto-pause | to file | model budget, `refactor`'s swarm |
+| Offline `kworkflow compile -f` | done: #126 | this repository's CI |
 | API review before v1beta1 | #83 | every blueprint |
 
 ## Rollout
 
 1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints. `pr-review` includes `classify`.
-2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model as a stand-in, until the model plan in open question 14 is settled. Review stays on a hosted model, as [Safety](#safety) requires.
-3. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
-4. The rest of the small path: `intake`, the oversight levels and the `merger` agent.
-5. The large path: `spec` and `plan_approval`.
-6. Slack: threads, gate buttons, and starting a run from the coordinator.
-7. `handoff`, Jira starts, `proof`, then the tool step for merges.
-8. `deploy-watch`.
-9. `ai-dlc`.
-10. `prototype`, then `refactor`.
-11. `swat`, once the data sources it reads have MCP servers.
-12. The rest of `dependency-update`: `adapt`, and merging by merge class once open question 9 is answered.
-13. `release`.
-14. `incident`.
-15. `agent-evals`, once kworkflow#76 lands.
+2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model as a stand-in, until the model plan in open question 14 is settled. Review stays on a hosted model, as [Safety](#safety) requires. The pilot has now run once end to end in the owner's homelab, from an issue to a merged pull request on kworkflow-dev/kworkflow ([#238](https://github.com/kworkflow-dev/kworkflow/issues/238), [#239](https://github.com/kworkflow-dev/kworkflow/pull/239)), with a plan approval in Slack.
+3. `refactor`, once kworkflow has the step that starts another Workflow. Building it also adds what each unit's run needs to the pilot's `issue-to-merge`: `intake`, the `merge` stage with its `merger` agent, and an `output`. A one-wave refactor of a few repositories comes first, then one with all four waves.
+4. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
+5. The rest of the small path: the oversight levels.
+6. The large path: `spec` and `plan_approval`.
+7. Slack: @factory, and starting a run from the coordinator. Run threads and gate buttons already work through kworkflow's Slack bridge.
+8. `handoff`, Jira starts, `proof`, then the tool step for merges.
+9. `deploy-watch`.
+10. `ai-dlc`.
+11. `prototype`.
+12. `swat`, once the data sources it reads have MCP servers.
+13. The rest of `dependency-update`: `adapt`, and merging by merge class once open question 9 is answered.
+14. `release`.
+15. `incident`.
+16. `agent-evals`, once kworkflow#76 lands.
 
-Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
+Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, and `refactor`'s own App on the repositories a refactor may change. The owner also adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
 ## Later
 
@@ -914,7 +1041,7 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 4. Where do proof artifacts live for public repositories: signed URLs, or an authenticated viewer?
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
 6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
-7. Answered. `refactor` uses one Agent with an empty workspace, and a session per repository that clones it at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
+7. Answered. `refactor` uses one coder Agent with an empty workspace, and a session per unit that clones its repository at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
 8. Which data sources does `swat` read first, and who may see a brief that quotes customer data?
 9. May any merge class merge with no person? [Proportionate oversight](#proportionate-oversight) says a person approves every merge, and that dependency changes raise the risk floor. A `merge/auto` class for Renovate's patch and digest bumps would break both rules, and `depth/none` would drop the one agent review that every change keeps. One answer keeps a person at every merge. Another lets `merge/auto` skip the person only for a bot's diff that changes version or digest pins and nothing else, never for code an agent wrote. Then the person approves the rule in the rules file, not each update.
 10. Should `issue-to-merge`'s `ci` stage run `ci`'s `triage` and `rerun` before it sends a failure to `implement`? It saves `implement` visits on flakes, and needs a workflow-call step.
@@ -922,3 +1049,4 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 12. How does `incident` page a person, and who owns the incident once paged? Which actions, if any, may run later without approval?
 13. Which tasks does `agent-evals` run first: recorded eval sets, or past factory issues replayed at their base commit? What may one eval run spend, and does a regression block merging an agent change, or only report it?
 14. Which model does each agent use long term? The pilot's coder runs on a local Qwen 4 model as a stand-in. A model router (see [Later](#later)) would let each blueprint choose by stage, cost and failover, and `agent-evals` would supply the evidence for each choice.
+15. May one approval cover every merge in a `refactor` wave? Today a person approves each unit's merge, so a wave of 40 units asks 40 times. A gate that nobody answers in 72 h counts as a rejection and sends the coder round again, so slow answers also cost coder visits. One answer keeps that. Another lets one approval cover the units whose review finds that the diff only follows the approved recipe, and asks about each of the others.
