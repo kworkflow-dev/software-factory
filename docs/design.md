@@ -18,7 +18,7 @@ Out of scope for the first version:
 |---|---|---|
 | An issue to a merged pull request | [`issue-to-merge`](#the-issue-to-merge-blueprint) | designed |
 | The pilot, which takes a kworkflow issue labelled `factory` to a pull request the owner merges | `issue-to-merge`, [first cut](#rollout) | pilot, run once end to end |
-| A Slack conversation to units of work | [`ai-dlc`](#the-ai-dlc-blueprint) | designed |
+| A Slack conversation to merged units of work | [`ai-dlc`](#the-ai-dlc-blueprint) | designed, rollout step 4, waiting on the same step and on kworkflow#129 |
 | Watching a deploy | [`deploy-watch`](#the-deploy-watch-blueprint) | designed |
 | A designer's prototype, deployed to a test environment and shared with screenshots | [`prototype`](#the-prototype-blueprint) | issue ([#2](https://github.com/kworkflow-dev/software-factory/issues/2)) |
 | Adopting gRPC across an organisation's services | [`refactor`](#two-refactors-as-examples) | draft, rollout step 3, waiting on a kworkflow step that starts another Workflow |
@@ -28,7 +28,7 @@ Out of scope for the first version:
 | A pull request's review depth and merge class | `pr-review`'s [`classify` step](#classification-is-a-step-in-pr-review), read by each blueprint's merge gate | rollout step 1 |
 | A failed CI check, told flaky or real, re-run or reported | [`ci`](#the-ci-blueprint) | rollout step 1 |
 | A Jira ticket, a plan approved in Slack, a person's Coder workspace, and a pull request | `issue-to-merge` with a Jira start and [`handoff`](#from-jira-to-a-persons-workspace) | designed, needs kworkflow work |
-| Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 4 |
+| Dependency updates from Renovate, and fixes for security advisories | [`dependency-update`](#the-dependency-update-blueprint) | draft, review path at rollout step 5 |
 | Cutting a release with release-please and rolling it out | [`release`](#the-release-blueprint) | draft |
 | A firing alert, mitigated with approval and followed up | [`incident`](#the-incident-blueprint) | draft |
 | Comparing models, harnesses and prompts on the same tasks | [`agent-evals`](#the-agent-evals-blueprint) | draft |
@@ -63,7 +63,7 @@ The factory needs the first three, and stages add more surface. We should settle
 | Blueprint | Starts from | Ends with |
 |---|---|---|
 | `issue-to-merge` | An issue that is ready to work on | A merged pull request that closes the issue |
-| `ai-dlc` | A conversation in Slack about something to build | An approved spec, the units of work as issues, and each unit merged through `issue-to-merge` |
+| `ai-dlc` | A conversation in Slack about something to build | An approved intent, the units of work as issues, and each unit merged through `issue-to-merge`, or a list of what is stuck or skipped |
 | `deploy-watch` | A release or deploy of merged work | A verdict on the change's metrics, and a revert proposal if they regressed |
 | `pr-review` | A pull request that opens, or a reply in its conversation | Depth and merge-class labels, review comments, and a reply to each question asked of the reviewer |
 | `ci` | A failed CI run on a pull request no other blueprint owns, or on the default branch | A diagnosis on the pull request, one re-run of a flaky check, and an issue for each flake or broken default branch |
@@ -93,7 +93,7 @@ All three borrow AI-DLC's capped loop-backs and its rule that a rework asks for 
 |---|---|
 | A GitHub issue | Labelling an issue `factory`, or assigning it to the factory's account. The trigger filters on the label or assignee. |
 | A Jira ticket | Moving a ticket to In Progress while it is assigned to the factory's service account. A Jira webhook EventSource and a trigger filter on the transition and assignee. |
-| A Slack message | A person asks the coordinator agent in a channel. The coordinator answers quick questions itself, and starts a run for real work through kworkflow's `startRun` tool, linking the thread as the run's conversation. |
+| A Slack message | A person asks the coordinator agent in a channel. The coordinator answers quick questions itself, and starts a run for real work through kworkflow's `startRun` tool. The run gets a thread of its own. |
 | By hand | The inbox or the CLI, through kworkflow's run API. |
 
 The coordinator is one kagent agent with four MCP tools from kworkflow's authoring server: `startRun`, `sendToRun`, `runStatus` and `listRuns` (kworkflow#99). It never holds the only copy of where work stands. Anything with gates, loops or deadlines runs as a workflow run. No tool answers a gate. People answer gates, in the inbox or with Slack buttons.
@@ -445,22 +445,156 @@ The rules file is the sensitive-path list that sets `intake`'s risk floor (see [
 - An issue for a flake names the bound the test checks. A fix that widens a bound the product promises, such as a timeout in the API contract, is a product change and needs a person.
 - GitHub's `workflow_run` event lists no pull request for a fork, so `report` finds it by head commit.
 
-**How `issue-to-merge` relates.** Today `issue-to-merge`'s `ci` stage sends every failure to `implement`, so a flake costs one of its five visits. Running `triage` and `rerun` there first needs a workflow-call step (open question 10).
+**How `issue-to-merge` relates.** Today `issue-to-merge`'s `ci` stage sends every failure to `implement`, so a flake costs one of its five visits. Running `triage` and `rerun` there first needs the workflow step (open question 10).
 
 ## The `ai-dlc` blueprint
 
-| Stage | Does | Gate |
+People talk a request through with `@factory` in a Slack thread until they agree on what to build. The coordinator then starts an `ai-dlc` run with the agreed **intent**. A person approves the intent and then the units of work. The run builds each unit with `issue-to-merge`.
+
+### The conversation comes before the run
+
+The first draft had an `elaborate` stage inside the run, which listened to the thread. This design drops it. People talk to the coordinator in a kworkflow conversation, and the run starts once there is an intent to approve.
+
+| | A listening stage in the run | A conversation, then a run (chosen) |
 |---|---|---|
-| `elaborate` | The coordinator works with the people in the Slack thread to turn a request into an intent: the goal, who it is for, constraints, and what done means. The thread is the run's conversation. A loop of wait and reply until someone says the intent is ready. A thread with no ready intent after 14 days ends the run. | none |
-| `intent_approval` | Shows the intent. | "Is this what we're building?" Rejected: back to `elaborate` with the reason. A third rejection ends the run. |
-| `decompose` | An agent splits the intent into units of work: a domain sketch, and one issue per unit with its acceptance criteria, linked from a parent issue. | none |
-| `units_approval` | Shows the units and their order. | "Build these units?" Rejected: back to `decompose` with the reason. |
-| `construct` | Starts one `issue-to-merge` run per unit, in dependency order, and waits for them. | The units' own gates |
-| `integrate` | Checks the merged units together against the intent. | "Is the intent met?" Rejected: back to `decompose` for the missing units. |
+| kworkflow work | A stage or a wait that wakes on a message, which 0.29.0 lacks. A loop of waits and agent visits would hold at most 50 turns, the largest `maxVisits`. | The `Conversation_v1` workflow is in 0.29.0. It continues as new, so it has no turn limit. The Slack bridge and the inbox don't use it yet ([kworkflow#129](https://github.com/kworkflow-dev/kworkflow/issues/129)). |
+| Who approved what | A person answers a gate in the run. | The same. `startRun` only proposes an intent, and the run's first gate is where a person approves it. The run's initiator is the coordinator, because kworkflow doesn't record the person behind it yet. |
+| The record | One run holds the talk and the build. Temporal deletes it after its retention. | The conversation and the run are separate, and Temporal deletes both. The committed intent and the parent issue stay. |
+| A rejected intent | The run goes back to `elaborate`, and needs a cap. A Slack click on Reject sends no reason, so the stage has to ask anyway. | The run ends, having used one agent stage. The people say in the same thread what is wrong, and the coordinator starts a new run with a new version. |
+| Several people | Every reply goes to the run. The stage's agent has to be told who spoke. | Each message is a turn with its sender's name, one at a time and in order. |
+| A quiet thread | The run stays open until its timeout. | No run is open. After 6 idle days the conversation ends, and the next message starts one that doesn't know the earlier talk. Someone pastes the last draft. |
 
-`decompose` runs at most 4 times in a run. A rejection that would start a fifth ends the run, and the coordinator says in the thread which units merged.
+The conversation wins because it needs less from kworkflow, and because a run then exists only once there is an intent to approve. The cost is that one request has two Temporal histories, the conversation's and the run's.
 
-It needs two kworkflow features that `issue-to-merge` doesn't: a conversation stage that listens to a Slack thread, and a way for one run to start other runs and wait for them, either a workflow-call step or triggers on the issues it opens.
+### An example thread
+
+- **alice:** @factory customers keep asking for their invoices as CSV
+- **factory:** Which invoices, and who downloads them? One at a time, or a date range?
+- **bob:** A date range. Only account admins. Finance needs the tax lines too.
+- **factory:** Here is the intent, version 1: account admins export a date range of invoices as CSV, with tax lines. Out of scope: PDF, scheduled exports. Done means an admin gets 12 months in under a minute. Shall I start it?
+- **alice:** Yes, but cap it at 24 months.
+- **factory:** Version 2 adds the cap. I started run `api3f…`. Its thread is in this channel.
+
+The run opens its own thread, and the bridge posts there:
+
+- **Build this?** (a link to `intent.md` at commit `4be1…`) **Approve** / **Reject**. *Alice approved.*
+- **Build these 3 units?** (a link to `units.md` at its commit) **Approve** / **Reject**. *Alice approved.*
+- `construct`, visit 1. This wave is the export query.
+- `construct`, visit 2. This wave is the endpoint and the admin page.
+- **Is the intent met?** All 3 units merged. **Approve** / **Reject**. *Bob approved.*
+
+Each unit's run has a thread of its own, with its merge gate. The bridge shows stage names and gates, not what an agent wrote.
+
+### The intent
+
+The intent is a short Markdown document:
+- the goal, and who it is for;
+- the constraints, and what is out of scope;
+- what done means, as checks somebody can run;
+- the repositories it may change;
+- the people who agreed to it, the version number, and any question left open.
+
+The coordinator passes it as text in the run's input. The coordinator has no write access to any repository. `record` commits it to a branch of the blueprint's home repository, and the gate links the file at that commit's full SHA. Every later stage reads the file at that commit and never the input. So the text that somebody approved is the text that gets built, even if `record` copied it wrong or somebody pushes to the branch later. `units.md` works the same way.
+
+`record` publishes the intent before anyone approves it, so the home repository must be no more public than the Slack channel. `open_wave` writes who approved the intent and the units, and at which commits, on the parent issue. That record outlives the run's history.
+
+### The stages
+
+| Stage | Does | Gate | Next |
+|---|---|---|---|
+| `record` | An agent commits the intent and returns the commit and the path. | none | `intent_approval`. No full SHA: `record` again. A third visit fails the run. |
+| `intent_approval` | Links the intent at its commit. | "Build this?" 72 h deadline. A missed deadline counts as a rejection. | Approved: `decompose`. Rejected: end. |
+| `decompose` | An agent splits the intent into units, puts each one in a wave, commits `units.md` and returns the same list as JSON. | none | A list that fails the check below: `decompose` again, or `report` after its fourth visit. Otherwise: `units_approval`. |
+| `units_approval` | Links the units at their commit, with their number. | "Build these units?" 72 h deadline, as above. | Approved: `open_wave`. Rejected: `decompose`, or `report` after its fourth visit. |
+| `open_wave` | An agent opens the parent issue on its first visit, and an issue for each unit in the wave. It lists a unit whose dependency didn't merge as skipped. | none | No list in the reply: `report`. No unit left: the next wave, or `integrate` after the last one. Otherwise: `construct`. |
+| `construct` | Runs `issue-to-merge` on each of the wave's units and waits for all of them. | Each unit's own gates | A unit that didn't merge, or a next wave when the units span repositories: `wave_gate`. Otherwise: `open_wave` for the next wave, or `integrate` after the last one. |
+| `wave_gate` | Shows how many units didn't merge. It also asks when every unit merged but the units span repositories, because the next wave may need a release first. | "Go on to the next wave?" 14-day deadline. A missed deadline fails the run. | Approved: the next wave, or `integrate`. Rejected: `construct` again, or `report` after 16 visits. |
+| `integrate` | An agent checks the merged code against the intent, and posts what is met and what is missing on the parent issue. | none | `acceptance` |
+| `acceptance` | Shows the agent's summary. | "Is the intent met?" 14-day deadline, as above. | Approved: `report`. Rejected: `decompose` for the missing units, or `report` after its fourth visit. |
+| `report` | Posts the units on the parent issue as merged, stuck or skipped. If no wave opened that issue, it opens one first. | none | end |
+
+With agent steps standing in for the missing workflow step, kworkflow 0.29.0 compiles this graph and its wave Workflow.
+
+### From units to `issue-to-merge`
+
+Each unit has what `issue-to-merge` reads: its repository, acceptance criteria, risk and CI workflow. It also has an ID, a wave and the units it depends on. `open_wave` adds the issue's URL. One unit is one pull request in one repository.
+
+The transition after `decompose` checks the list in CEL. Every field is present, every dependency is in an earlier wave, no wave is above 8, and none has already run. A later visit numbers its waves after the ones that ran, so `open_wave`'s visit count is always the wave's number.
+
+The unit's run changes in the ways [`refactor` lists](#what-issue-to-merge-changes-for-a-unit), except that there is no recipe. `implement` and `review` read `units.md` at its approved commit instead. The people who approved the units have already agreed on the approach, so a unit takes a low alignment need.
+
+### Building the units
+
+`construct` starts a wave Workflow, which holds a `forEach` of `issue-to-merge` runs, as `refactor`'s `swarm` does. These limits come from the [workflow step's design](https://github.com/kworkflow-dev/kworkflow/pull/241), which can still change:
+- All three Workflows are in one namespace, so `ai-dlc` installs its own copies of the wave Workflow and `issue-to-merge`. Each lists its caller in `allowedStarters.workflows`.
+- A wave has at most 200 units and runs at most 50 at once. The factory starts with 10, for the reasons in [How large a swarm can be](#how-large-a-swarm-can-be).
+- A unit returns about 5 KB at most in a full wave, so it returns links and a status.
+- The units inherit the coordinator as their initiator. kworkflow then refuses an `issue-to-merge` whose gates set `excludeInitiator`, so its gates name groups.
+- Each step sets its own `timeout`, because the default is 6 days.
+- Units of one wave in one repository run at the same time. `decompose` puts units that touch the same files in different waves. Two `ai-dlc` runs can still work on one repository at once, and GitHub refuses a merge that conflicts.
+
+**When some units fail.** One failure doesn't stop the others, and what merged stays merged. `wave_gate` then asks. A person can fix a unit's branch and reject, which runs `construct` again. Units that already merged end at once. Approving goes on, and `open_wave` skips the units that depended on the failed ones. `integrate` reports the gap, and rejecting `acceptance` sends the run to `decompose` for new units. Cancelling the run cancels every unit still open.
+
+### What it shares with `refactor`
+
+Both blueprints agree on a list of units and build it in waves. Both install these from the same charts, so neither has its own version:
+- `issue-to-merge`, with the changes for a unit;
+- the wave Workflow, which `refactor` calls `refactor-wave`;
+- the planner agent, the shape of a unit, and the CEL check on the list;
+- the prompts for `open_wave` and `report`.
+
+The stage graphs stay separate. A refactor repeats one change, so it has a pilot, a recipe and a usage check. The units of an intent differ, so a recipe from one doesn't help the next. When the people in a thread want one change repeated across repositories, the coordinator starts `refactor` instead.
+
+### Talking to the run after it starts
+
+| | Listening stages | The coordinator relays | Replies queue on the run (chosen) |
+|---|---|---|---|
+| kworkflow work | A new stage option | none, `sendToRun` exists | none, the bridge does it in 0.29.0 |
+| Who the run sees | The sender | `factory`, whoever asked | The sender |
+| Who may steer | `allowedSenders` | Anyone who may talk to the coordinator, because the run checks only the agent | `allowedSenders` |
+| When it arrives | During the agent's turn | When the next agent stage starts | When the next agent stage starts |
+
+Each thread has one recipient, so no model decides where a message goes:
+- **The conversation's thread goes to the coordinator.** People ask there how the run is going, and it answers from `runStatus`. A new idea starts a new intent.
+- **The run's thread goes to the run.** `allowedSenders` leaves out `starter`, so the run refuses the coordinator's `sendToRun`. To say why a gate is rejected, reply first and then click Reject, because `decompose` starts at the click. The inbox takes a reason with the answer.
+- **A unit's thread goes to that unit's run.** Messages in the parent's thread don't reach the units. They wait for the next agent stage. `decompose` and `integrate` act on them. `open_wave` only copies them to the parent issue, where `integrate` reads them.
+
+kworkflow#129 proposes posting a run's updates and gates in the conversation's thread. This design asks for a link there instead, so that a reply never has two possible recipients.
+
+### Who can do what in a thread
+
+Anyone in the channel can type, and text in a thread can try to steer the agent. These limit the harm:
+- **An unmapped person's message never reaches the agent.** They can read the thread. The bridge tells them, in a note only they see, that they can't act and who can add them. A mapped person can repeat what they said, and it then counts as that person's message.
+- **Talking to the coordinator is a permission.** #129 plans a check for it. It matters because the coordinator starts runs with its own permission, not the speaker's.
+- **The coordinator can propose, not approve.** It has the run tools and read access to the repositories. It gets no Slack tool that reads a thread, because that would bring in the unmapped people's messages. No tool answers a gate.
+- **A person reads the intent and the units before anything is built.** This is what catches a pasted instruction, so both documents stay short enough to read.
+- **Prompts treat this text as content.** The intent, the units and the messages go in an agent's `data`. That label reduces injection and doesn't prevent it, so the credentials are narrow. `record` and `decompose` use a token that writes only to the home repository. `open_wave`, `integrate` and `report` use one that writes only issues.
+
+kagent sees one caller for everyone who talks to an agent, so the coordinator's memory is shared. It must not hold what one channel may not tell another.
+
+### Models
+
+In the pilot, a local model asked questions that its prompt forbade, and an agent wrapped its JSON in prose. So:
+- Every agent stage has a human policy. Without one, a question fails the step.
+- Every transition tests a field with `has()`, and a bad reply gets another visit or a person. kworkflow 0.29.0 reads no JSON after prose. [kworkflow#240](https://github.com/kworkflow-dev/kworkflow/pull/240), merged since, reads one fenced block at the end.
+- The coordinator, `decompose` and `integrate` use a hosted model. A wrong split costs a whole wave. `record`, `open_wave` and `report` copy text and can try a local model, because a gate or a check follows the first two.
+- A conversation turn costs one coordinator call, for every message in the thread.
+
+### What `ai-dlc` needs from kworkflow
+
+Each row was checked against kworkflow 0.29.0.
+
+| Need | In 0.29.0 | First version |
+|---|---|---|
+| A step that starts another Workflow and waits for it | no. Designed in kworkflow#241. | must have, and `refactor` needs it first |
+| Talking to an agent from Slack | The conversation workflow only. The inbox routes, the permission check and the bridge's mentions are missing (#129). | must have. Until then, a person talks to the coordinator in kagent's UI, or starts the run with `/kw start` and an intent they wrote. |
+| A link between a run and the conversation that started it | no (#129) | can wait. The coordinator posts the run's ID, and both threads are in one channel. |
+| The person behind a coordinator's start | no (#93 item 2) | can wait. The gates name a group, so the person who asked may also approve. A run that a person starts with `/kw start` names that person. |
+| People, channels and agents managed without Helm values | no (#237) | can wait. An operator lists them in the chart's values. |
+| A reason with a Slack rejection | no, only in the inbox | can wait. Reply in the thread, then click. |
+| An agent stage that leaves queued messages for a later one | no | can wait. `open_wave` copies them to the parent issue. |
+| Steering an agent while it works | no ([#130](https://github.com/kworkflow-dev/kworkflow/issues/130)) | can wait. The message waits for the next agent stage. |
+| Slack's agent view, which labels the app as an agent and adds an entry point for it | no. The app's manifest sets neither `agent_view` nor `assistant:write`. | can wait. Mentions in a channel don't need it. |
 
 ## The `deploy-watch` blueprint
 
@@ -481,9 +615,9 @@ A designer wants to try a change to a product, or build a proof of concept, and 
 
 | Stage | Does | Gate |
 |---|---|---|
-| `brief` | The coordinator agrees with the designer in the Slack thread what to build and who will see it. | "Build this?" No: the run ends. |
+| `brief` | Shows what the coordinator and the designer agreed on in Slack before the run, as in [`ai-dlc`](#the-conversation-comes-before-the-run): what to build and who will see it. | "Build this?" No: the run ends. |
 | `repo` | Pushes to a `proto/<slug>` branch of the product's repository, or creates a repository from a template. | none |
-| `build` | A coder agent builds it. A reply in the thread sends the stage round again with `continueFrom`. `build` runs at most 10 times in a run, counting every reason. At the cap, the run goes to `share` with what it has. | none |
+| `build` | A coder agent builds it. Each visit continues the last one with `continueFrom`, and reads the replies left in the run's thread since. `build` runs at most 10 times in a run, counting every reason. At the cap, the run goes to `share` with what it has. | none |
 | `deploy` | Deploys the branch to a test environment and waits until it is healthy. Not healthy within 30 minutes: back to `build` with the deploy logs. | none |
 | `proof` | Takes Playwright screenshots or a short video of the deployed app. | none |
 | `share` | Posts the link, the screenshots and the commit to the thread and the issue. | "Share it, or another round?" Another round goes back to `build`, unless `build` is at its cap. |
@@ -566,7 +700,7 @@ A breaking release of a shared library follows the API update's plan. It has no 
 The unit's run is the same blueprint with these changes:
 - it returns an `output` with the outcome (`merged`, `stuck` or `skipped`), the pull request, the merged commit and a reason;
 - it reads the recipe at its approved commit, in `implement` and in `review`, so the reviewer checks the diff against the recipe;
-- it takes its alignment need as low, because the lead already approved the plan, and its risk from the plan;
+- it takes its alignment need as low, because the lead already approved the plan, and its risk from the plan. A unit planned as low risk passes an empty `input.risk`, because `low` there would stop `review` from raising it;
 - in the swarm, a run that gets stuck ends as `stuck` and leaves its pull request open, instead of waiting 7 days for a person. The pilot keeps the `stuck` gate, because the lead is following it;
 - a run that finds the unit's pull request already merged ends as `merged`. If it finds an open one, the coder continues on that branch and pushes at least one new commit. kworkflow keeps a CI event for at most 24 hours, so a wait on an old commit can miss its result.
 
@@ -661,12 +795,12 @@ This blueprint is a draft. A business problem, such as falling renewals in one s
 
 | Stage | Does | Gate |
 |---|---|---|
-| `frame` | The coordinator works with the people in the Slack thread on the problem, the metric that shows it is solved, the constraints, the business owner, and a time box. | "Is this the problem?" No: back to the thread, at most twice, then the run ends. |
+| `frame` | Shows what the coordinator and the people in Slack agreed on before the run, as in [`ai-dlc`](#the-conversation-comes-before-the-run): the problem, the metric that shows it is solved, the constraints, the business owner, and a time box. | "Is this the problem?" No: the run ends, and the conversation goes on. |
 | `investigate` | Agents work in parallel, one per angle: the numbers from metrics and BI, the customers from support tickets and the CRM, the market from web research, and earlier decisions from documents and memory. Each returns findings with their sources. | none |
 | `synthesize` | An agent turns the findings into two to four options, each with its evidence, cost and risk, and recommends one. | none |
 | `challenge` | A red-team agent, isolated from `synthesize`, tries to break the recommendation. Missing evidence sends the run back to `investigate`, at most twice. After that, the run goes to `decide`, and the brief says what is missing. | none |
 | `decide` | The business owner reads the brief. | "Which option?" They pick one, send the run back to `investigate` with what is missing, or drop the problem. They can send it back at most twice. |
-| `act` | Opens the issues the decision needs, which start `ai-dlc` or `issue-to-merge`. It publishes the brief and schedules a check of the metric after the time the decision gives it. | none |
+| `act` | Opens the issues the decision needs, which start `issue-to-merge`. The owner takes larger work to `@factory` for an `ai-dlc` run. It publishes the brief and schedules a check of the metric after the time the decision gives it. | none |
 
 **Rules.**
 - The `investigate` agents read only. They reach data through MCP servers scoped to this blueprint, such as a warehouse or BI tool, the CRM, the support desk and web search. Customer data stays in `data`, never in an agent's instructions.
@@ -719,7 +853,7 @@ This blueprint is a draft. release-please keeps a release pull request open that
 - The notes describe the release. They change nothing that ships.
 - An environment rolls out only after `deploy-watch` clears the one before it. A regression stops the rollout, and `deploy-watch`'s revert proposal is the way back.
 
-**What kworkflow needs.** Waiting on a `deploy-watch` run needs the workflow-call step, or a run that waits on runs it starts, as `ai-dlc` does. `deploy-watch` itself needs the delay and compute steps. How `rollout` deploys is open question 11.
+**What kworkflow needs.** Waiting on a `deploy-watch` run needs the step that starts another Workflow, as `ai-dlc` does. `deploy-watch` itself needs the delay and compute steps. How `rollout` deploys is open question 11.
 
 ## The `incident` blueprint
 
@@ -881,14 +1015,15 @@ Two ways to build it, recommended first.
 Slack ──► bridge (no model: Socket Mode, identity mapping, buttons)
             ├─ gate button or slash command ───► kworkflow API, as the person who clicked
             ├─ message in a run's thread ──────► kworkflow run messages, attributed to the sender
-            ├─ @factory mention or DM ─────────► coordinator agent (kagent, A2A), with the sender's identity
-            └─ run status events ──────────────► coordinator, which writes the update in the thread
+            └─ @factory mention or DM ─────────► kworkflow conversation, as the sender ──A2A──► coordinator agent
+kworkflow run status ──► bridge, which posts it in the run's thread
 coordinator ──MCP──► kworkflow: startRun, runStatus, listRuns, sendToRun
 stages ──A2A──► coder, reviewer, adversary and the other subagents
 ```
 
 - The **bridge** is a small deterministic service. It maps a Slack user to a person, and kworkflow checks that mapping through its impersonation rules. Anything that carries authority, such as a gate click, goes straight from the bridge to kworkflow, with no model in between.
-- The **coordinator** is a kagent agent named `factory`. It holds the conversation: it reads mentions, asks questions, starts runs and writes the status updates in each thread. It has no tool that answers a gate. Asked to approve something, it replies with the gate's own buttons.
+- The **coordinator** is a kagent agent named `factory`. It reads what people say in a conversation, asks questions, starts runs, and answers questions about them. It has no tool that answers a gate. Asked to approve something, it points to the gate in the run's thread.
+- A **conversation** is a kworkflow workflow, one for each Slack thread that people start with the coordinator. It records who sent each message, runs one turn at a time, and keeps the agent's session across restarts.
 - **Stages** keep routing the work. The coordinator starts and reports on runs. It doesn't decide which subagent works next, because that would make an LLM route the SDLC.
 - The **run's state** lives in kworkflow, not in the coordinator's session. If the coordinator's session is reset, it reads the state back through `runStatus`.
 
@@ -901,31 +1036,17 @@ Option A keeps the teammate experience, which comes from the coordinator, and ke
 
 **What kagent already offers (checked 2026-12-19 against v1.1.0).** kagent ships no Slack integration. The 0.x `AgentHarness` Slack channel was removed in 1.0, a community Slack bot ([kagent#1017](https://github.com/kagent-dev/kagent/pull/1017), now `apexlnc/kslack`) closed unmerged and speaks the 0.x approval format, and `kagent-dev/a2a-slack-template` is a one-command sample. No Slack MCP server can post Block Kit buttons, and MCP can't push a mention to an agent, so Option B would need a bridge anyway.
 
-kagent does cover the coordinator's side of Option A:
-- the `factory` agent, with kworkflow's MCP tools through a `RemoteMCPServer`;
-- one kagent session per Slack thread, keyed by the thread;
-- memory;
-- the 1.x human-in-the-loop extension, so the bridge can relay the coordinator's questions into the thread and send the answer back on the same task;
-- attributing each session to a person, through `X-User-Id` in kagent's default auth mode, or a per-user token behind a trusted proxy.
+kagent does cover the coordinator's side of Option A: the `factory` agent with kworkflow's MCP tools through a `RemoteMCPServer`, one session per conversation, memory, and questions to a person during a turn.
 
-So the bridge is ours to build, as one small Go service. It handles:
-- Slack events over Socket Mode;
-- the map from a Slack user to a person;
-- routing with no model in it;
-- relaying the coordinator's questions;
-- run threads and their gate buttons.
+**What kworkflow 0.29.0 has.** The bridge is part of kworkflow. It handles run threads, gate buttons, replies to a run, and the map from a Slack user to a person. The conversation workflow exists, and a question or a tool approval in a turn goes to that turn's sender. The inbox routes and the bridge's mentions and DMs that use it are in [kworkflow#129](https://github.com/kworkflow-dev/kworkflow/issues/129).
 
-kslack's thread-to-session keying and CAIPE's Slack bot (`cnoe-io/ai-platform-engineering`, fail-closed on-behalf-of authorization) are worth copying as patterns, not deploying.
-
-kagent's default auth mode trusts `X-User-Id` from anyone who can reach its controller. Until the bridge moves to per-user tokens behind a trusted proxy, a NetworkPolicy must let only the bridge reach kagent's A2A port. Gate authority doesn't depend on this, because gate clicks go from the bridge to kworkflow directly.
+The bridge calls the inbox and never kagent. kagent 1.1 can't check a caller that speaks for a person, so whoever calls it owns every session. With kworkflow in between, only the worker holds the kagent credential, and the inbox checks each sender.
 
 ### Steering a run
 
-A message in a run's thread is steering: "use the existing helper in pkg/foo", "skip the docs change". Two ways to deliver it, simpler first:
-1. **Queued for the next agent visit.** kworkflow stores the message on the run, attributed to its sender. The next `implement` or `spec` visit receives the queued messages in its `data`. No interrupts are needed, because the agent reads them at the start of its next turn. A message waits until that stage runs again.
-2. **Listening stages.** A stage marked `listen: true` delivers each thread message to the agent as its next turn while the stage is running. This is closer to talking to the coder live. It needs queueing while a turn runs, which the busy-session handling built for `continueFrom` already covers.
+A message in a run's thread is steering: "use the existing helper in pkg/foo", "skip the docs change". kworkflow stores the message on the run, attributed to its sender, and the next agent stage to start receives the queued messages in its `data`. A stage can't decline them. So a message sent while the coder works goes to `pr_head`, not to the next `implement` visit. Until kworkflow lets a stage leave messages queued, `pr_head` and the review stages return the messages they got, and `implement` reads them from there.
 
-`issue-to-merge` starts with the first. `ai-dlc`'s `elaborate` stage needs the second.
+No blueprint needs a stage that listens to the thread while it runs. Talking before the run is a conversation (see [`ai-dlc`](#the-conversation-comes-before-the-run)). Reaching a coder while it works would help later, and [kworkflow#130](https://github.com/kworkflow-dev/kworkflow/issues/130) covers it.
 
 ## Integrations
 
@@ -964,12 +1085,13 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 |---|---|---|
 | `issue-to-merge` | about 300 events, 0.35 MB | about 2,300 events, 5 MB |
 | Per-file review, 7 files, 2 passes | about 90 events | 100 files, 7 passes: 3,560 events |
-| Slack conversation | 20 messages: about 800 events | 200 messages: about 7,500 events |
+| Slack conversation, before continue-as-new | 20 messages: about 800 events | 200 messages: about 7,500 events |
 
 - `issue-to-merge` fits kworkflow's 8,000-event budget at every percentile seen.
 - **Bytes bind before events.** A run's result holds every step's output. Without external storage, a result over 1.5 MiB fails the run with `ResultTooLarge`, and an agent reply over 256 KiB fails its step with `OutputTooLarge` ([kworkflow#91](https://github.com/kworkflow-dev/kworkflow/pull/91), which fixed the stuck runs in #77). Agents keep replies short and put logs, diffs and recordings in storage as links.
 - Most of `issue-to-merge`'s bytes are GitHub CI events. The CI wait takes only completed runs of one named workflow.
-- A long Slack conversation, as in `ai-dlc`'s `elaborate`, needs continue-as-new. A per-file review over about 30 files needs a child workflow per item. Both are open in kworkflow#76.
+- A Slack conversation continues as new every 100 turns, so its length has no limit. One message is at most 4 KiB, so people link long text. A per-file review over about 30 files needs a child workflow per item, which is open in kworkflow#76.
+- An `ai-dlc` run opens at most 8 waves of at most 200 units, and calls `decompose` at most 4 times.
 - A `refactor` swarm is limited by model capacity, by kagent actors at 1 CPU and 1 GiB each, and by `forEach`'s 200 items, 50 at once (see [How large a swarm can be](#how-large-a-swarm-can-be)).
 - A gate open for more than 6 days ends the agent's session, so `continueFrom` starts a new conversation after it.
 
@@ -987,14 +1109,17 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | The coordinator's MCP run tools | done: #99 | @factory, Slack starts |
 | Recording the person behind a coordinator's start | #93 item 2 | `excludeInitiator` on runs the coordinator starts |
 | Slack bridge: run threads, gate buttons, replies to a run | done, in 0.29.0 | Slack gates and steering |
-| Talking to an agent in Slack by mentioning it | #129 | @factory |
+| Conversation workflow, one agent over many messages | done, in 0.29.0 | @factory, `ai-dlc` |
+| Inbox routes for conversations, then mentions and DMs in the Slack bridge | #129 | @factory, `ai-dlc` ([what it needs](#what-ai-dlc-needs-from-kworkflow)) |
+| Linking a run to the conversation that started it | #129 | a link to the run in `ai-dlc`'s thread |
+| Slack people, channels and agents managed without Helm values | #237 | @factory for more than one team |
 | Jira webhook profile | to file | Jira starts |
-| Listening conversation stage | #67 | `ai-dlc` |
-| A step that starts another Workflow and waits for it | in design | `refactor` ([what it needs](#what-refactor-needs-from-kworkflow)), `ai-dlc`, `release`, `ci` triage inside `issue-to-merge` |
+| A step that starts another Workflow and waits for it | designed in #241, being built | `refactor` ([what it needs](#what-refactor-needs-from-kworkflow)), `ai-dlc`, `release`, `ci` triage inside `issue-to-merge` |
 | A cap on open agent sessions across runs | roadmap | larger swarms in `refactor` |
 | Approvers chosen from the run's data | roadmap | each repository's owners approving its merge in `refactor` |
 | A run's status that lists the runs it started | to file | progress in `refactor` |
 | Delay step and compute step | roadmap, to file | `deploy-watch`, `agent-evals` |
+| An agent stage that leaves queued messages for a later stage | to file | steering `issue-to-merge` and `ai-dlc` |
 | Tool step with safe outputs | roadmap, to file | merges without an agent, `classify`, `ci` re-runs, `refactor`'s release check |
 | Sending an event to the open run it belongs to, instead of starting a new run | to file | `incident` |
 | Cleanup stage that always runs | to file | Kubernetes dev and test |
@@ -1011,19 +1136,18 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints. `pr-review` includes `classify`.
 2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model as a stand-in, until the model plan in open question 14 is settled. Review stays on a hosted model, as [Safety](#safety) requires. The pilot has now run once end to end in the owner's homelab, from an issue to a merged pull request on kworkflow-dev/kworkflow ([#238](https://github.com/kworkflow-dev/kworkflow/issues/238), [#239](https://github.com/kworkflow-dev/kworkflow/pull/239)), with a plan approval in Slack.
 3. `refactor`, once kworkflow has the step that starts another Workflow. Building it also adds what each unit's run needs to the pilot's `issue-to-merge`: `intake`, the `merge` stage with its `merger` agent, and an `output`. A one-wave refactor of a few repositories comes first, then one with all four waves.
-4. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
-5. The rest of the small path: the oversight levels.
-6. The large path: `spec` and `plan_approval`.
-7. Slack: @factory, and starting a run from the coordinator. Run threads and gate buttons already work through kworkflow's Slack bridge.
+4. `ai-dlc`, once people can talk to an agent through kworkflow's Slack bridge (#129). It reuses `refactor`'s wave Workflow and its changes to `issue-to-merge`, and brings `@factory` with it. The stages can be tried before #129, with a run that a person starts. The first real run is one wave of two or three units in one repository.
+5. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
+6. The rest of the small path: the oversight levels.
+7. The large path: `spec` and `plan_approval`.
 8. `handoff`, Jira starts, `proof`, then the tool step for merges.
 9. `deploy-watch`.
-10. `ai-dlc`.
-11. `prototype`.
-12. `swat`, once the data sources it reads have MCP servers.
-13. The rest of `dependency-update`: `adapt`, and merging by merge class once open question 9 is answered.
-14. `release`.
-15. `incident`.
-16. `agent-evals`, once kworkflow#76 lands.
+10. `prototype`.
+11. `swat`, once the data sources it reads have MCP servers.
+12. The rest of `dependency-update`: `adapt`, and merging by merge class once open question 9 is answered.
+13. `release`.
+14. `incident`.
+15. `agent-evals`, once kworkflow#76 lands.
 
 Before agents push code, the owner installs the factory's GitHub App on kworkflow-dev, and `refactor`'s own App on the repositories a refactor may change. The owner also adds rulesets requiring review on `main`, creates the Slack app, and sets the model spend caps.
 
@@ -1040,11 +1164,11 @@ Before agents push code, the owner installs the factory's GitHub App on kworkflo
 3. Should the merge gate ask again when the head commit changes after approval? Today `issue-to-merge`'s `merge` passes the approved commit to GitHub, so a push after approval sends the run to `stuck` instead.
 4. Where do proof artifacts live for public repositories: signed URLs, or an authenticated viewer?
 5. Which workspace does `handoff` open by default: Coder, Codespaces, or a local devcontainer?
-6. Does `ai-dlc` start its unit runs through a workflow-call step, or by opening labelled issues that `issue-to-merge`'s trigger picks up? The second needs no new kworkflow feature, but the parent run then waits on events, not on its children.
+6. Answered. `ai-dlc` starts its units with the workflow step. Labelled issues would need no new kworkflow feature, but the parent then waits on events. It can't tell a stuck unit from a slow one, and cancelling it doesn't stop the units. See [Building the units](#building-the-units).
 7. Answered. `refactor` uses one coder Agent with an empty workspace, and a session per unit that clones its repository at run time. See [The `refactor` blueprint](#the-refactor-blueprint).
 8. Which data sources does `swat` read first, and who may see a brief that quotes customer data?
 9. May any merge class merge with no person? [Proportionate oversight](#proportionate-oversight) says a person approves every merge, and that dependency changes raise the risk floor. A `merge/auto` class for Renovate's patch and digest bumps would break both rules, and `depth/none` would drop the one agent review that every change keeps. One answer keeps a person at every merge. Another lets `merge/auto` skip the person only for a bot's diff that changes version or digest pins and nothing else, never for code an agent wrote. Then the person approves the rule in the rules file, not each update.
-10. Should `issue-to-merge`'s `ci` stage run `ci`'s `triage` and `rerun` before it sends a failure to `implement`? It saves `implement` visits on flakes, and needs a workflow-call step.
+10. Should `issue-to-merge`'s `ci` stage run `ci`'s `triage` and `rerun` before it sends a failure to `implement`? It saves `implement` visits on flakes, and needs the workflow step.
 11. How does `release` deploy: a version bump pull request in a deployment repository that a GitOps controller applies, or a call to a deploy tool? Which environments, in what order, and how long does each soak before the next?
 12. How does `incident` page a person, and who owns the incident once paged? Which actions, if any, may run later without approval?
 13. Which tasks does `agent-evals` run first: recorded eval sets, or past factory issues replayed at their base commit? What may one eval run spend, and does a regression block merging an agent change, or only report it?
