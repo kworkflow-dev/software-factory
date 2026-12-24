@@ -593,8 +593,15 @@ Each row was checked against kworkflow 0.29.0.
 | People, channels and agents managed without Helm values | no (#237) | can wait. An operator lists them in the chart's values. |
 | A reason with a Slack rejection | no, only in the inbox | can wait. Reply in the thread, then click. |
 | An agent stage that leaves queued messages for a later one | no | can wait. `open_wave` copies them to the parent issue. |
-| Steering an agent while it works | no ([#130](https://github.com/kworkflow-dev/kworkflow/issues/130)) | can wait. The message waits for the next agent stage. |
+| Steering an agent while it works | no ([#130](https://github.com/kworkflow-dev/kworkflow/issues/130)) | must have before `ai-dlc` counts as done. The first trial runs can start without it, and a message then waits for the next agent stage. |
+| A check that runs without a model, from the agent or from the workflow | no ([#266](https://github.com/kworkflow-dev/kworkflow/issues/266)) | can wait for units in a repository with CI, because the run waits for the CI result. Needed for a check that CI doesn't run. |
 | Slack's agent view, which labels the app as an agent and adds an entry point for it | no. The app's manifest sets neither `agent_view` nor `assistant:write`. | can wait. Mentions in a channel don't need it. |
+
+### Learning from corrections
+
+AI-DLC asks a person who corrected an agent whether to keep the correction for next time. This blueprint starts with the simplest form of that. After `acceptance`, an agent reads the rejections and the messages people sent, and opens a pull request that adds the lessons to the repository's rules file, such as `AGENTS.md`. A person reviews it like any other change, so no agent changes its own rules. When nobody corrected anything, it opens no pull request.
+
+A memory server that agents reach over MCP could come later, for lessons that belong to a team instead of a repository. It would need a rule for who may write to it, because a pasted instruction could otherwise reach every later run.
 
 ## The `deploy-watch` blueprint
 
@@ -606,6 +613,12 @@ Each row was checked against kworkflow 0.29.0.
 | `verdict` | Clear: comments on the pull request and ends. Regressed: goes to `revert_approval`. | none |
 | `revert_approval` | Shows the metrics, the change, and a revert pull request. | "Revert PR #M?" Approved: `revert`. Rejected: closes the revert pull request and ends. |
 | `revert` | Merges the revert pull request. | Behind `revert_approval` |
+
+The blueprint names no deployment or monitoring product. Teams deploy with Flux, Argo CD, Kargo or something else, and watch with Grafana, Datadog or something else. The values choose two adapters:
+- **Deployment.** How the run learns that a commit is live and healthy. It is an event that the deployment tool sends, or a query.
+- **Metrics.** How the run queries a number over a time range.
+
+The stages and the verdict stay the same for every adapter. Flux and Grafana come first, because we can test them. We don't fix an adapter's inputs and outputs until a second pair works, such as Argo CD and Datadog.
 
 The comparison is a deterministic threshold check on the queried numbers. A model chooses the metrics and writes the summary, but doesn't decide the verdict. It needs a delay step for the poll loop, and a compute step for the comparison.
 
@@ -1046,7 +1059,7 @@ The bridge calls the inbox and never kagent. kagent 1.1 can't check a caller tha
 
 A message in a run's thread is steering: "use the existing helper in pkg/foo", "skip the docs change". kworkflow stores the message on the run, attributed to its sender, and the next agent stage to start receives the queued messages in its `data`. A stage can't decline them. So a message sent while the coder works goes to `pr_head`, not to the next `implement` visit. Until kworkflow lets a stage leave messages queued, `pr_head` and the review stages return the messages they got, and `implement` reads them from there.
 
-No blueprint needs a stage that listens to the thread while it runs. Talking before the run is a conversation (see [`ai-dlc`](#the-conversation-comes-before-the-run)). Reaching a coder while it works would help later, and [kworkflow#130](https://github.com/kworkflow-dev/kworkflow/issues/130) covers it.
+No blueprint needs a stage that listens to the thread while it runs. Talking before the run is a conversation (see [`ai-dlc`](#the-conversation-comes-before-the-run)). Reaching a coder while it works is a separate feature that `ai-dlc` needs, and [kworkflow#130](https://github.com/kworkflow-dev/kworkflow/issues/130) covers it.
 
 ## Integrations
 
@@ -1118,9 +1131,9 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 | A cap on open agent sessions across runs | roadmap | larger swarms in `refactor` |
 | Approvers chosen from the run's data | roadmap | each repository's owners approving its merge in `refactor` |
 | A run's status that lists the runs it started | to file | progress in `refactor` |
-| Delay step and compute step | roadmap, to file | `deploy-watch`, `agent-evals` |
+| Delay step and compute step | compute: [#266](https://github.com/kworkflow-dev/kworkflow/issues/266). Delay: roadmap, to file | `deploy-watch`, `agent-evals` |
 | An agent stage that leaves queued messages for a later stage | to file | steering `issue-to-merge` and `ai-dlc` |
-| Tool step with safe outputs | roadmap, to file | merges without an agent, `classify`, `ci` re-runs, `refactor`'s release check |
+| Tool step with safe outputs | the read-only part: [#266](https://github.com/kworkflow-dev/kworkflow/issues/266). Writes: roadmap, to file | merges without an agent, `classify`, `ci` re-runs, `refactor`'s release check |
 | Sending an event to the open run it belongs to, instead of starting a new run | to file | `incident` |
 | Cleanup stage that always runs | to file | Kubernetes dev and test |
 | `isolated` agent stages, a `decide` step | to file | reviews, model decisions |
@@ -1136,7 +1149,7 @@ These limits come from measuring kworkflow 0.23 on a dev server, 11 days of real
 1. The repository skeleton: library chart, CI, and the linear `pr-review` and `ci` blueprints. `pr-review` includes `classify`.
 2. The pilot, a first cut of `issue-to-merge` on kworkflow-dev/kworkflow itself. A `factory` label on an issue starts a run. A coder opens a pull request, and the run loops on CI and on review, with review capped at 3 visits. A gate then names the owner, and the owner merges by hand. The run has no `merge` stage, so the gate and the manual merge are what protect `main`. The coder runs on a local Qwen 4 model as a stand-in, until the model plan in open question 14 is settled. Review stays on a hosted model, as [Safety](#safety) requires. The pilot has now run once end to end, from an issue to a merged pull request on kworkflow-dev/kworkflow ([#238](https://github.com/kworkflow-dev/kworkflow/issues/238), [#239](https://github.com/kworkflow-dev/kworkflow/pull/239)), with a plan approval in Slack.
 3. `refactor`, once kworkflow has the step that starts another Workflow. Building it also adds what each unit's run needs to the pilot's `issue-to-merge`: `intake`, the `merge` stage with its `merger` agent, and an `output`. A one-wave refactor of a few repositories comes first, then one with all four waves.
-4. `ai-dlc`, once people can talk to an agent through kworkflow's Slack bridge (#129). It reuses `refactor`'s wave Workflow and its changes to `issue-to-merge`, and brings `@factory` with it. The stages can be tried before #129, with a run that a person starts. The first real run is one wave of two or three units in one repository.
+4. `ai-dlc`, once people can talk to an agent through kworkflow's Slack bridge (#129). It reuses `refactor`'s wave Workflow and its changes to `issue-to-merge`, and brings `@factory` with it. The stages can be tried before #129, with a run that a person starts. The first real run is one wave of two or three units in one repository. Reaching an agent while it works (#130) joins when it is ready. `ai-dlc` isn't done without it.
 5. `dependency-update`'s review path: `classify`, `research`, `ci` and `review`, with no `adapt` and no `merge`. A person merges. It replaces the home-grown review bot.
 6. The rest of the small path: the oversight levels.
 7. The large path: `spec` and `plan_approval`.
