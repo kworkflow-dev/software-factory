@@ -16,7 +16,7 @@ The project is at the design stage, and no chart exists yet. The design is in
 | `ai-dlc` | Turns a Slack conversation into an approved intent, then builds its units of work. | designed, rollout step 4 |
 | `deploy-watch` | Watches a deploy's metrics. | designed |
 | `prototype` | Deploys a designer's prototype to a test environment and shares screenshots. | [issue #2](https://github.com/kworkflow-dev/software-factory/issues/2) |
-| `refactor` | Changes many repositories in waves, such as adopting gRPC or replacing an API version. | draft, waiting on a kworkflow step that starts another Workflow |
+| `refactor` | Changes many repositories in waves, such as adopting gRPC or replacing an API version. | draft, rollout step 3 |
 | `swat` | Works a business problem with a team of agents, to a decision a person makes. | draft |
 | `dependency-update` | Reviews and merges Renovate updates, and turns security advisories into issues. | draft, review path at rollout step 5 |
 | `release` | Cuts a release with release-please and rolls it out, watched by `deploy-watch`. | draft |
